@@ -170,6 +170,11 @@ one task panel; changes show right away, OK keeps them, Cancel puts everything b
   with see-through openings) or *Your image…* (any PNG or JPG), with the size of one tile and the
   rotation. *Texture size from the object* picks a size for you, *Default look* puts FreeCAD's
   default colors back.
+* **Relief**: a texture brings its relief map along when a file named like it sits next to it
+  (`Stone.jpg` + `Stone_normal.png`; also `_nrm`, `_nor_gl`, `_bump`, `_height`, `_disp`, and
+  texture pack names such as `brick_diff_2k.jpg` + `brick_nor_gl_2k.png`). Normal maps and grey
+  height maps both work; the *Relief* slider makes it flatter or stronger. Relief maps are not
+  listed in the gallery. `tools/make_normal_map.py Photo.jpg` makes one from a photo.
 
 The texture image is copied into the document, so the file can be moved or shared. The object
 gets three properties:

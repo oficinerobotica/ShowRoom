@@ -525,7 +525,10 @@ def _images_in(folder):
         names = sorted(n for n in os.listdir(folder) if n.lower().endswith(IMAGE_EXT))
     except OSError:
         names = []
+    from SceneFX import relief_maps
     for name in names:
+        if relief_maps.is_relief_map(name):
+            continue                    # Stone_normal.png is the relief of Stone.jpg
         stem = os.path.splitext(name)[0].replace('_', ' ').replace('-', ' ')
         label = ''.join((' ' + ch if ch.isupper() and i and stem[i - 1].islower() else ch)
                         for i, ch in enumerate(stem))
@@ -579,7 +582,9 @@ class AppearanceModel(Model):
         return [o for o in self.owners if textures.image_of(o)]
 
     def structure(self):
-        return bool(self._textured())
+        from SceneFX import textures
+        textured = self._textured()
+        return (bool(textured), any(textures.relief_of(o) for o in textured))
 
     def _current(self):
         """The image as an option name: the bundled file it came from, the stored copy or ''."""
@@ -716,10 +721,29 @@ class AppearanceModel(Model):
                    param('TextureRotation', 'Rotation', 'number', 'Texture',
                          lambda: num(first, 'TextureRotation'), setter('TextureRotation'), min=0,
                          max=360, step=5, unit='°', decimals=0),
+                   self._relief_param(textured),
                    param('projection', 'Box projection: each face takes the image from the axis '
                          'it faces most, at real size. Shown in the Flat Lines and Shaded modes.',
                          'note', 'Texture', None, None)]
         return [p for p in ps if p is not None]
+
+    def _relief_param(self, textured):
+        from SceneFX import textures
+        relief = [o for o in textured if textures.relief_of(o)]
+        if not relief:
+            return param('relief', 'No relief: a NAME_normal.png (or _height) next to the '
+                         'image adds one.', 'note', 'Texture', None, None)
+        first = relief[0]
+
+        def put(value):
+            for owner in self._textured():
+                if textures.relief_of(owner) and abs(num(owner, 'TextureReliefStrength')
+                                                     - float(value)) > 1e-9:
+                    owner.TextureReliefStrength = float(value)
+        return param('TextureReliefStrength', 'Relief', 'number', 'Texture',
+                     lambda: num(first, 'TextureReliefStrength'), put, min=0, max=200, step=5,
+                     unit='%', decimals=0, hardMin=0,
+                     tip='0 = flat, 100 = the relief map as it is')
 
     def info(self):
         textured = self._textured()

@@ -20,6 +20,14 @@ on top).  Explicit texture coordinates also work with the shadow shader.
 
 The textured copy cannot be picked: selection goes through to the real faces.
 A PartDesign Body is textured through its Tip, following it as it changes.
+
+Relief
+------
+A texture can come with a relief map (a normal map, or a height map turned
+into one), found next to the image by its name -- ``Stone_normal.png`` for
+``Stone.jpg``, see ``relief_maps``.  It is stored like the image
+(``TextureRelief``) and drawn with Coin's ``SoBumpMap``, made stronger or
+flatter by ``TextureReliefStrength`` (percent).
 """
 import os
 
@@ -29,7 +37,8 @@ from pivy import coin
 from Utils import view_utils
 
 NODE_NAME = 'DisplayToolsTexture'
-PROPERTIES = ('TextureImage', 'TextureScale', 'TextureRotation', 'TextureSource')
+PROPERTIES = ('TextureImage', 'TextureScale', 'TextureRotation', 'TextureSource',
+              'TextureRelief', 'TextureReliefSource', 'TextureReliefStrength')
 SHADED_MODES = ('Flat Lines', 'Shaded')
 MAX_TRIANGLES = 400000
 DELAY_MS = 80
@@ -54,6 +63,46 @@ def image_of(obj):
     except Exception:
         return ''
     return path if path and os.path.isfile(path) else ''
+
+
+def relief_of(obj):
+    """Path of the relief map of ``obj``, or '' if it has none (or no texture)."""
+    if not image_of(obj):
+        return ''
+    try:
+        path = getattr(obj, 'TextureRelief', '') or ''
+        if 'TextureReliefSource' in obj.PropertiesList and not obj.TextureReliefSource:
+            return ''
+    except Exception:
+        return ''
+    return path if path and os.path.isfile(path) else ''
+
+
+def relief_strength(obj):
+    value = getattr(obj, 'TextureReliefStrength', 100.0)
+    return max(0.0, float(getattr(value, 'Value', value)))
+
+
+def _set_relief(obj, relief_path):
+    """Give ``obj`` the relief map found next to its image, or mark it as having none."""
+    if not relief_path:
+        if 'TextureReliefSource' in obj.PropertiesList:
+            obj.TextureReliefSource = ''
+        return
+    pl = obj.PropertiesList
+    if 'TextureRelief' not in pl:
+        obj.addProperty("App::PropertyFileIncluded", "TextureRelief", "Texture",
+                        "Relief map (normal or height map) laid with the image, kept in the document")
+    if 'TextureReliefStrength' not in pl:
+        obj.addProperty("App::PropertyFloat", "TextureReliefStrength", "Texture",
+                        "Strength of the relief in percent (0 = flat, 100 = as the map is)")
+        obj.TextureReliefStrength = 100.0
+    if 'TextureReliefSource' not in obj.PropertiesList:
+        obj.addProperty("App::PropertyString", "TextureReliefSource", "Texture",
+                        "Name of the relief map the relief was made from")
+        obj.setEditorMode('TextureReliefSource', 2)
+    obj.TextureRelief = relief_path
+    obj.TextureReliefSource = os.path.basename(relief_path)
 
 
 def apply(obj, image_path, scale=None, rotation=None):
@@ -82,6 +131,8 @@ def apply(obj, image_path, scale=None, rotation=None):
     obj.TextureImage = image_path
     # the copy kept in the document may be renamed: remember where the image came from
     obj.TextureSource = os.path.basename(image_path)
+    from SceneFX import relief_maps
+    _set_relief(obj, relief_maps.relief_for(image_path))
     schedule(obj.Document)
 
 
@@ -243,6 +294,12 @@ def _build():
     textured = coin.SoSeparator()
     body.addChild(textured)
     textured.addChild(_named(coin.SoTexture2Transform(), 'Transform'))
+    if hasattr(coin, 'SoBumpMap'):
+        relief = _named(coin.SoSwitch(), 'ReliefSwitch')      # a switch keeps no state: the
+        relief.whichChild = coin.SO_SWITCH_NONE                # bump map reaches the faces
+        relief.addChild(_named(coin.SoBumpMap(), 'Relief'))
+        textured.addChild(relief)
+        root.addChild(_named(coin.SoInfo(), 'ReliefInfo'))  # what the bump map holds
     texture = _named(coin.SoTexture2(), 'Image')
     texture.model = coin.SoTexture2.MODULATE
     textured.addChild(texture)
@@ -323,6 +380,8 @@ def _update(source, owner):
         image.filename = path
         _loaded[key] = stamp
 
+    _update_relief(root, owner)
+
     scale = getattr(owner, 'TextureScale', 50.0)
     scale = max(float(getattr(scale, 'Value', scale)), 1e-6)
     angle = getattr(owner, 'TextureRotation', 0.0)
@@ -348,6 +407,60 @@ def _update(source, owner):
 
 
 _loaded = {}            # (document, object) -> stamp of the image file shown
+_relief_cache = {}      # (stamp, strength) -> (width, height, RGB bytes from the bottom row)
+
+
+def _relief_pixels(path, strength):
+    """The relief file as a normal map for Coin, at the given strength (percent)."""
+    key = (_stamp(path), round(strength, 1))
+    if key in _relief_cache:
+        return _relief_cache[key]
+    import numpy as np
+    from PySide import QtGui
+    from SceneFX import relief_maps
+    image = QtGui.QImage(path)
+    if image.isNull():
+        return None
+    image = image.convertToFormat(QtGui.QImage.Format_RGB888)
+    w, h = image.width(), image.height()
+    line = image.bytesPerLine()
+    raw = bytes(image.constBits()) if hasattr(image, 'constBits') else bytes(image.bits())
+    rgb = np.frombuffer(raw[:line * h], dtype=np.uint8).reshape(h, line)[:, :w * 3]
+    normals = relief_maps.relief_normals(rgb.reshape(h, w, 3), strength / 100.0)
+    data = (w, h, np.ascontiguousarray(normals[::-1]).tobytes())   # Coin starts at the bottom
+    if len(_relief_cache) > 8:
+        _relief_cache.clear()
+    _relief_cache[key] = data
+    return data
+
+
+def _update_relief(root, owner):
+    switch = _part(root, 'ReliefSwitch')
+    if switch is None:
+        return                                  # no SoBumpMap in this Coin
+    path = relief_of(owner)
+    strength = relief_strength(owner) if path else 0.0
+    wanted = (_stamp(path), round(strength, 1)) if path and strength > 0 else None
+    info = view_utils.find_child(root, NODE_NAME + 'ReliefInfo')
+    if info is None:
+        return
+    if info.string.getValue().getString() not in (repr(wanted), 'failed ' + repr(wanted)):
+        info.string = repr(wanted)
+        if wanted is not None:
+            try:
+                pixels = _relief_pixels(path, strength)
+            except Exception as e:
+                FreeCAD.Console.PrintWarning('ShowRoom: relief map %s: %s\n' % (path, e))
+                pixels = None
+            if pixels is None:
+                info.string = 'failed ' + repr(wanted)      # warn once, show no relief
+            else:
+                w, h, data = pixels
+                _part(root, 'Relief').image.setValue(coin.SbVec2s(w, h), 3, data)
+    loaded = wanted is not None and info.string.getValue().getString() == repr(wanted)
+    show = coin.SO_SWITCH_ALL if loaded else coin.SO_SWITCH_NONE
+    if switch.whichChild.getValue() != show:
+        switch.whichChild = show
 
 
 def _stamp(path):

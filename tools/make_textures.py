@@ -10,6 +10,8 @@ number of times across the image, the noise is made in the frequency domain
 (an FFT of white noise, periodic by construction) and the relief is lit with
 gradients that wrap around the border.  The output is the same on every run
 (fixed seeds).  Needs numpy and Pillow; no outside images are used.
+Each image also gets its relief, NAME_normal.png, from the same height field
+that shades it.
 
     PorcelainTiles.jpg      large light grey speckled porcelain tiles, thin joints
     RusticTiles.jpg         worn light grey country tiles, laid in running bond
@@ -21,6 +23,9 @@ import sys
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from SceneFX import relief_maps     # noqa: E402
 
 SIZE = 512
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,7 +135,7 @@ def porcelain_tiles():
     img = img * (0.92 + 0.08 * shade(height, 2.0))[..., None]
     grout = np.array([188.0, 187.0, 182.0]) + (noise(47, 1.5) * 6.0)[..., None]
     img = mix(grout, img, tile)
-    return to_image(img)
+    return to_image(img), (height, 2.0)
 
 
 def rustic_tiles():
@@ -169,7 +174,7 @@ def rustic_tiles():
 
     grout = np.array([158.0, 151.0, 139.0]) + (fbm(63, [6, 2]) * 14.0)[..., None]
     grout = grout * (0.75 + 0.25 * smoothstep(0.0, joint, d))[..., None]   # in the shade of the tiles
-    return to_image(mix(grout, img, tile))
+    return to_image(mix(grout, img, tile)), (height, 1.3)
 
 
 def herringbone_parquet():
@@ -233,7 +238,8 @@ def herringbone_parquet():
     seam = smoothstep(0.2, 1.0, gap)
     bevel = smoothstep(0.0, 3.0, gap)
     wood = wood * (0.90 + 0.10 * bevel)[..., None]
-    return to_image(mix(np.array([96.0, 66.0, 38.0]), wood, seam))
+    height = bevel * 1.5 * seam + streak * 0.15 + pores * -0.2
+    return to_image(mix(np.array([96.0, 66.0, 38.0]), wood, seam)), (height, 1.5)
 
 
 def steel_grating():
@@ -277,7 +283,7 @@ def steel_grating():
     # the bars go down under the rods: a little contact shadow beside each rod
     near_rod = smoothstep(rod_half + 4.0, rod_half, np.abs(ry)) * (1.0 - rod)
     img = img * (1.0 - 0.25 * near_rod * bar)[..., None]
-    return to_image(img, alpha=alpha)
+    return to_image(img, alpha=alpha), (height, 1.4)
 
 
 TEXTURES_TO_MAKE = (
@@ -290,13 +296,18 @@ TEXTURES_TO_MAKE = (
 
 def main(out_dir=TEXTURES):
     for name, make in TEXTURES_TO_MAKE:
-        image = make()
+        image, (height, strength) = make()
         path = os.path.join(out_dir, name)
         if name.endswith('.jpg'):
             image.save(path, quality=90, optimize=True)
         else:
             image.save(path, optimize=True)
         print(path, image.size, image.mode)
+        # the relief, paired with the image by its name (see SceneFX/relief_maps.py)
+        normal = os.path.splitext(path)[0] + '_normal.png'
+        Image.fromarray(relief_maps.normal_from_height(height, strength), 'RGB').save(
+            normal, optimize=True)
+        print(normal)
 
 
 if __name__ == '__main__':
