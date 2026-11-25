@@ -127,3 +127,29 @@ def relief_normals(rgb, factor=1.0):
         h = rgb.astype(np.float64).mean(axis=2) / 255.0
         return normal_from_height(h, 6.0 * factor)
     return scaled_normals(rgb, factor) if abs(factor - 1.0) > 1e-6 else rgb.astype(np.uint8)
+
+
+LIGHT = np.array([-0.45, 0.55, 0.70])           # from the top left of the image (y up)
+LIGHT = LIGHT / np.linalg.norm(LIGHT)
+
+
+def shade_with_relief(rgb, normals, amount=1.0):
+    """The image lit by its relief, from the top left, with the same mean brightness.
+
+    ``normals`` may have another size than ``rgb``: it is resampled.
+    ``amount`` 0 is flat, 1 the map as it is, 2 twice as steep."""
+    rgb = np.asarray(rgb, dtype=np.float64)
+    h, w = rgb.shape[:2]
+    normals = np.asarray(normals)
+    if normals.shape[:2] != (h, w):
+        rows = (np.arange(h) * normals.shape[0]) // h
+        cols = (np.arange(w) * normals.shape[1]) // w
+        normals = normals[rows][:, cols]
+    n = normals[..., :3].astype(np.float64) / 255.0 * 2.0 - 1.0
+    n[..., 0] *= amount
+    n[..., 1] *= amount
+    n[..., 2] = np.maximum(n[..., 2], 1e-3)
+    n /= np.linalg.norm(n, axis=2, keepdims=True)
+    lit = np.clip((n * LIGHT).sum(axis=2), 0.0, 1.0) / LIGHT[2]
+    lit = np.clip(lit / max(lit.mean(), 1e-3), 0.25, 1.6)    # the image keeps its brightness
+    return np.clip(rgb * lit[..., None] + 0.5, 0, 255).astype(np.uint8)

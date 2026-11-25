@@ -26,8 +26,10 @@ Relief
 A texture can come with a relief map (a normal map, or a height map turned
 into one), found next to the image by its name -- ``Stone_normal.png`` for
 ``Stone.jpg``, see ``relief_maps``.  It is stored like the image
-(``TextureRelief``) and drawn with Coin's ``SoBumpMap``, made stronger or
-flatter by ``TextureReliefStrength`` (percent).
+(``TextureRelief``), made stronger or
+flatter by ``TextureReliefStrength`` (percent).  The relief is baked into the
+image (shaded from the top left of the picture): Coin's ``SoBumpMap`` is drawn
+by FreeCAD as a plain image and the shadow shader ignores it.
 """
 import os
 
@@ -293,27 +295,12 @@ def _build():
 
     textured = coin.SoSeparator()
     body.addChild(textured)
-    transform = _named(coin.SoTexture2Transform(), 'Transform')
-    uv = _named(coin.SoTextureCoordinate2(), 'UV')
-    textured.addChild(transform)
-    if hasattr(coin, 'SoBumpMap'):
-        # Coin draws the bump map with texture unit 0: with a relief the image moves
-        # to unit 1, with the same coordinates and transform.  A switch keeps no
-        # state, so what it holds reaches the faces after it.
-        relief = _named(coin.SoSwitch(), 'ReliefSwitch')
-        relief.whichChild = coin.SO_SWITCH_NONE
-        relief.addChild(_named(coin.SoBumpMap(), 'Relief'))
-        relief.addChild(uv)
-        unit = coin.SoTextureUnit()
-        unit.unit = 1
-        relief.addChild(unit)
-        relief.addChild(transform)
-        textured.addChild(relief)
-        root.addChild(_named(coin.SoInfo(), 'ReliefInfo'))  # what the bump map holds
+    textured.addChild(_named(coin.SoTexture2Transform(), 'Transform'))
+    root.addChild(_named(coin.SoInfo(), 'ImageInfo'))     # what the texture holds
     texture = _named(coin.SoTexture2(), 'Image')
     texture.model = coin.SoTexture2.MODULATE
     textured.addChild(texture)
-    textured.addChild(uv)
+    textured.addChild(_named(coin.SoTextureCoordinate2(), 'UV'))
     uv_binding = coin.SoTextureCoordinateBinding()
     uv_binding.value = coin.SoTextureCoordinateBinding.PER_VERTEX
     textured.addChild(uv_binding)
@@ -380,17 +367,7 @@ def _update(source, owner):
         _set_geometry(root, nodes)
         info.string = signature
 
-    image = _part(root, 'Image')
-    path = image_of(owner)
-    # FreeCAD keeps a new image under the name of the old copy: compare the file too
-    stamp = _stamp(path)
-    key = (source.Document.Name, source.Name)
-    if image.filename.getValue().getString() != path or _loaded.get(key) != stamp:
-        image.filename = ''
-        image.filename = path
-        _loaded[key] = stamp
-
-    _update_relief(root, owner)
+    _update_image(root, owner)
 
     scale = getattr(owner, 'TextureScale', 50.0)
     scale = max(float(getattr(scale, 'Value', scale)), 1e-6)
@@ -416,61 +393,76 @@ def _update(source, owner):
         switch.whichChild = wanted
 
 
-_loaded = {}            # (document, object) -> stamp of the image file shown
-_relief_cache = {}      # (stamp, strength) -> (width, height, RGB bytes from the bottom row)
+_baked_cache = {}       # (image stamp, relief stamp, strength) -> (w, h, components, bytes)
 
 
-def _relief_pixels(path, strength):
-    """The relief file as a normal map for Coin, at the given strength (percent)."""
-    key = (_stamp(path), round(strength, 1))
-    if key in _relief_cache:
-        return _relief_cache[key]
+def _pixels(image, fmt):
+    """numpy array (rows from the top) of a QImage converted to ``fmt`` (4 bytes a pixel)."""
     import numpy as np
-    from PySide import QtGui
-    from SceneFX import relief_maps
-    image = QtGui.QImage(path)
-    if image.isNull():
-        return None
-    image = image.convertToFormat(QtGui.QImage.Format_RGB888)
+    image = image.convertToFormat(fmt)
     w, h = image.width(), image.height()
     line = image.bytesPerLine()
     raw = bytes(image.constBits()) if hasattr(image, 'constBits') else bytes(image.bits())
-    rgb = np.frombuffer(raw[:line * h], dtype=np.uint8).reshape(h, line)[:, :w * 3]
-    normals = relief_maps.relief_normals(rgb.reshape(h, w, 3), strength / 100.0)
-    data = (w, h, np.ascontiguousarray(normals[::-1]).tobytes())   # Coin starts at the bottom
-    if len(_relief_cache) > 8:
-        _relief_cache.clear()
-    _relief_cache[key] = data
+    return np.frombuffer(raw[:line * h], dtype=np.uint8).reshape(h, line)[:, :w * 4].reshape(h, w, 4)
+
+
+def _baked(path, relief, strength):
+    """The image shaded by its relief map, ready for SoSFImage (rows from the bottom)."""
+    key = (_stamp(path), _stamp(relief), round(strength, 1))
+    if key in _baked_cache:
+        return _baked_cache[key]
+    import numpy as np
+    from PySide import QtGui
+    from SceneFX import relief_maps
+    color_image, relief_image = QtGui.QImage(path), QtGui.QImage(relief)
+    if color_image.isNull() or relief_image.isNull():
+        return None
+    alpha = color_image.hasAlphaChannel()
+    color = _pixels(color_image, QtGui.QImage.Format_RGBA8888)
+    normals = relief_maps.relief_normals(_pixels(relief_image, QtGui.QImage.Format_RGBA8888)[..., :3])
+    rgb = relief_maps.shade_with_relief(color[..., :3], normals, strength / 100.0)
+    out = np.dstack([rgb, color[..., 3]]) if alpha else rgb
+    data = (out.shape[1], out.shape[0], out.shape[2],
+            np.ascontiguousarray(out[::-1]).tobytes())          # Coin starts at the bottom
+    if len(_baked_cache) > 6:
+        _baked_cache.clear()
+    _baked_cache[key] = data
     return data
 
 
-def _update_relief(root, owner):
-    switch = _part(root, 'ReliefSwitch')
-    if switch is None:
-        return                                  # no SoBumpMap in this Coin
-    path = relief_of(owner)
-    strength = relief_strength(owner) if path else 0.0
-    wanted = (_stamp(path), round(strength, 1)) if path and strength > 0 else None
-    info = view_utils.find_child(root, NODE_NAME + 'ReliefInfo')
-    if info is None:
+def _update_image(root, owner):
+    """The texture: the image file, or the image shaded by its relief.
+
+    Coin's SoBumpMap is no use here (FreeCAD draws it as a plain image, and the
+    shadow shader ignores it), so the relief is baked into the picture, lit
+    from the top left of the image: it works with shadows and AO, but does not
+    follow the lights of the scene."""
+    texture = _part(root, 'Image')
+    info = view_utils.find_child(root, NODE_NAME + 'ImageInfo')
+    path = image_of(owner)
+    relief = relief_of(owner)
+    strength = relief_strength(owner) if relief else 0.0
+    # FreeCAD keeps a new image under the name of the old copy: compare the files too
+    if relief and strength > 0:
+        wanted = repr(('relief', _stamp(path), _stamp(relief), round(strength, 1)))
+    else:
+        wanted = repr(('file', _stamp(path)))
+    if info.string.getValue().getString() in (wanted, 'failed ' + wanted):
         return
-    if info.string.getValue().getString() not in (repr(wanted), 'failed ' + repr(wanted)):
-        info.string = repr(wanted)
-        if wanted is not None:
-            try:
-                pixels = _relief_pixels(path, strength)
-            except Exception as e:
-                FreeCAD.Console.PrintWarning('ShowRoom: relief map %s: %s\n' % (path, e))
-                pixels = None
-            if pixels is None:
-                info.string = 'failed ' + repr(wanted)      # warn once, show no relief
-            else:
-                w, h, data = pixels
-                _part(root, 'Relief').image.setValue(coin.SbVec2s(w, h), 3, data)
-    loaded = wanted is not None and info.string.getValue().getString() == repr(wanted)
-    show = coin.SO_SWITCH_ALL if loaded else coin.SO_SWITCH_NONE
-    if switch.whichChild.getValue() != show:
-        switch.whichChild = show
+    info.string = wanted
+    if relief and strength > 0:
+        try:
+            pixels = _baked(path, relief, strength)
+        except Exception as e:
+            FreeCAD.Console.PrintWarning('ShowRoom: relief map %s: %s\n' % (relief, e))
+            pixels = None
+        if pixels is not None:
+            w, h, nc, data = pixels
+            texture.image.setValue(coin.SbVec2s(w, h), nc, data)
+            return
+        info.string = 'failed ' + wanted        # warn once, show the plain image
+    texture.filename = ''
+    texture.filename = path
 
 
 def _stamp(path):
