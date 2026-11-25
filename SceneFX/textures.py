@@ -293,17 +293,27 @@ def _build():
 
     textured = coin.SoSeparator()
     body.addChild(textured)
-    textured.addChild(_named(coin.SoTexture2Transform(), 'Transform'))
+    transform = _named(coin.SoTexture2Transform(), 'Transform')
+    uv = _named(coin.SoTextureCoordinate2(), 'UV')
+    textured.addChild(transform)
     if hasattr(coin, 'SoBumpMap'):
-        relief = _named(coin.SoSwitch(), 'ReliefSwitch')      # a switch keeps no state: the
-        relief.whichChild = coin.SO_SWITCH_NONE                # bump map reaches the faces
+        # Coin draws the bump map with texture unit 0: with a relief the image moves
+        # to unit 1, with the same coordinates and transform.  A switch keeps no
+        # state, so what it holds reaches the faces after it.
+        relief = _named(coin.SoSwitch(), 'ReliefSwitch')
+        relief.whichChild = coin.SO_SWITCH_NONE
         relief.addChild(_named(coin.SoBumpMap(), 'Relief'))
+        relief.addChild(uv)
+        unit = coin.SoTextureUnit()
+        unit.unit = 1
+        relief.addChild(unit)
+        relief.addChild(transform)
         textured.addChild(relief)
         root.addChild(_named(coin.SoInfo(), 'ReliefInfo'))  # what the bump map holds
     texture = _named(coin.SoTexture2(), 'Image')
     texture.model = coin.SoTexture2.MODULATE
     textured.addChild(texture)
-    textured.addChild(_named(coin.SoTextureCoordinate2(), 'UV'))
+    textured.addChild(uv)
     uv_binding = coin.SoTextureCoordinateBinding()
     uv_binding.value = coin.SoTextureCoordinateBinding.PER_VERTEX
     textured.addChild(uv_binding)
