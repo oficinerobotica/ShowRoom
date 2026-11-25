@@ -386,7 +386,7 @@ def _update(source, owner):
     offset = _part(root, 'Offset')
     if bool(offset.on.getValue()) != (mode == 'Flat Lines'):
         offset.on = (mode == 'Flat Lines')
-    show = bool(vobj.Visibility) and mode in SHADED_MODES and bool(path)
+    show = bool(vobj.Visibility) and mode in SHADED_MODES and bool(image_of(owner))
     switch = view_utils.find_child(root, NODE_NAME + 'Switch')
     wanted = coin.SO_SWITCH_ALL if show else coin.SO_SWITCH_NONE
     if switch.whichChild.getValue() != wanted:
