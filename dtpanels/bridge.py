@@ -547,6 +547,15 @@ class _WidgetForm(QtWidgets.QWidget):
         elif kind == "note":
             w = QtWidgets.QLabel(p["label"])
             w.setWordWrap(True)
+            if p["button"]:
+                label = w
+                w = QtWidgets.QWidget()
+                v = QtWidgets.QVBoxLayout(w)
+                v.setContentsMargins(0, 0, 0, 0)
+                v.addWidget(label)
+                btn = QtWidgets.QPushButton(p["button"])
+                btn.clicked.connect(lambda: b.trigger(p["action"]))
+                v.addWidget(btn, 0, QtCore.Qt.AlignLeft)
         elif kind in ("text", "native"):
             w = QtWidgets.QWidget()
             h = QtWidgets.QHBoxLayout(w)

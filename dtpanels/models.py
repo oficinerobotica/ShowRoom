@@ -731,8 +731,9 @@ class AppearanceModel(Model):
         from SceneFX import textures
         relief = [o for o in textured if textures.relief_of(o)]
         if not relief:
-            return param('relief', 'No relief: a NAME_normal.png (or _height) next to the '
-                         'image adds one.', 'note', 'Texture', None, None)
+            return param('relief', 'No relief. Generate one from the image (light parts stand '
+                         'out), or put NAME_normal.png next to it.', 'note', 'Texture', None,
+                         None, button='Generate relief', action='relief')
         first = relief[0]
 
         def put(value):
@@ -771,6 +772,15 @@ class AppearanceModel(Model):
         if name == 'fit':
             for owner in self._textured():
                 owner.TextureScale = textures.default_scale(owner)
+        elif name == 'relief':
+            from PySide import QtCore, QtGui
+            QtGui.QGuiApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            try:
+                for owner in self._textured():
+                    if not textures.relief_of(owner):
+                        textures.generate_relief(owner)
+            finally:
+                QtGui.QGuiApplication.restoreOverrideCursor()
         elif name == 'reset':
             view = App.ParamGet("User parameter:BaseApp/Preferences/View")
             packed = view.GetUnsigned('DefaultShapeColor', 0xCCCCCC00)

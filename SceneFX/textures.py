@@ -107,6 +107,33 @@ def _set_relief(obj, relief_path):
     obj.TextureReliefSource = os.path.basename(relief_path)
 
 
+def generate_relief(obj):
+    """Guess a relief map from the texture image of ``obj`` (light parts stand out) and give it.
+
+    Suits stone, brick, tiles, concrete, wood.  The map is kept in the document only."""
+    import tempfile
+    import numpy as np
+    from PySide import QtGui
+    from SceneFX import relief_maps
+    path = image_of(obj)
+    image = QtGui.QImage(path) if path else QtGui.QImage()
+    if image.isNull():
+        return False
+    rgb = _pixels(image, QtGui.QImage.Format_RGBA8888)[..., :3]
+    normals = relief_maps.normal_from_height(relief_maps.height_from_photo(rgb), 4.0)
+    h, w = normals.shape[:2]
+    data = np.ascontiguousarray(normals).tobytes()
+    out = QtGui.QImage(data, w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
+    stem = os.path.splitext(getattr(obj, 'TextureSource', '') or os.path.basename(path))[0]
+    target = os.path.join(tempfile.gettempdir(), (stem or 'texture') + '_normal.png')
+    if not out.save(target):
+        FreeCAD.Console.PrintWarning('ShowRoom: could not write %s\n' % target)
+        return False
+    _set_relief(obj, target)
+    schedule(obj.Document)
+    return True
+
+
 def apply(obj, image_path, scale=None, rotation=None):
     """Give ``obj`` a texture (or replace the one it has)."""
     pl = obj.PropertiesList
