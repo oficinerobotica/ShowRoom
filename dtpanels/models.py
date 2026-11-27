@@ -950,6 +950,7 @@ class AppearanceModel(Model):
                      tip='0 = flat, 100 = the relief map as it is')
 
     def info(self):
+        from SceneFX import textures
         textured = self._textured()
         if self.mode == 'faces':
             n = len(self.faces)
@@ -962,7 +963,7 @@ class AppearanceModel(Model):
             first = self._first_face()
             path = first['image'] if first else ''
         else:
-            path = textured[0].TextureImage if textured else ''
+            path = textures.image_of(textured[0]) if textured else ''
         if path:
             from PySide import QtGui
             image = QtGui.QImageReader(path).size()
@@ -1051,8 +1052,14 @@ class AppearanceModel(Model):
         if accepted:
             # "None" leaves empty texture properties: tidy them away
             for owner in self.owners:
-                if 'TextureImage' in owner.PropertiesList and not textures.image_of(owner):
+                if textures.has_texture_properties(owner) and not textures.image_of(owner):
                     textures.remove(owner)
+            # images no object uses any more leave the document
+            try:
+                from SceneFX import texture_store
+                texture_store.collect_garbage(self.doc)
+            except Exception as error:
+                App.Console.PrintWarning('ShowRoom: texture library not tidied: %s\n' % error)
             return
         for owner, values in self.saved:
             if not _object_alive(owner):

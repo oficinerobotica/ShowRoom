@@ -133,6 +133,20 @@ LIGHT = np.array([-0.45, 0.55, 0.70])           # from the top left of the image
 LIGHT = LIGHT / np.linalg.norm(LIGHT)
 
 
+def _resize(a, h, w):
+    """Bilinear resize that wraps around the border (the images tile)."""
+    sh, sw = a.shape[:2]
+    y = (np.arange(h) + 0.5) * sh / h - 0.5
+    x = (np.arange(w) + 0.5) * sw / w - 0.5
+    y0, x0 = np.floor(y).astype(int), np.floor(x).astype(int)
+    fy, fx = (y - y0)[:, None, None], (x - x0)[None, :, None]
+    y0, y1 = y0 % sh, (y0 + 1) % sh
+    x0, x1 = x0 % sw, (x0 + 1) % sw
+    top = a[y0][:, x0] * (1 - fx) + a[y0][:, x1] * fx
+    bottom = a[y1][:, x0] * (1 - fx) + a[y1][:, x1] * fx
+    return top * (1 - fy) + bottom * fy
+
+
 def shade_with_relief(rgb, normals, amount=1.0):
     """The image lit by its relief, from the top left, with the same mean brightness.
 
@@ -140,12 +154,9 @@ def shade_with_relief(rgb, normals, amount=1.0):
     ``amount`` 0 is flat, 1 the map as it is, 2 twice as steep."""
     rgb = np.asarray(rgb, dtype=np.float64)
     h, w = rgb.shape[:2]
-    normals = np.asarray(normals)
-    if normals.shape[:2] != (h, w):
-        rows = (np.arange(h) * normals.shape[0]) // h
-        cols = (np.arange(w) * normals.shape[1]) // w
-        normals = normals[rows][:, cols]
-    n = normals[..., :3].astype(np.float64) / 255.0 * 2.0 - 1.0
+    n = np.asarray(normals)[..., :3].astype(np.float64) / 255.0 * 2.0 - 1.0
+    if n.shape[:2] != (h, w):
+        n = _resize(n, h, w)            # relief maps may be stored smaller than the image
     n[..., 0] *= amount
     n[..., 1] *= amount
     n[..., 2] = np.maximum(n[..., 2], 1e-3)

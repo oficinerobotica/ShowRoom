@@ -2,8 +2,8 @@
 # Copyright (c) 2025-2026 OficineRobotica
 """Image textures on objects, shown in the 3D view.
 
-An object gets three properties: ``TextureImage`` (the picture, stored inside
-the document), ``TextureScale`` (size of one repetition) and
+An object gets three properties: ``TextureImageRef`` (where the picture is,
+see ``texture_store``), ``TextureScale`` (size of one repetition) and
 ``TextureRotation``.  The picture is laid on the object with a *box
 projection*: every triangle is textured from the axis it faces most, in real
 millimetres.  No unwrapping is needed and nothing stretches, which suits
@@ -26,7 +26,7 @@ Relief
 A texture can come with a relief map (a normal map, or a height map turned
 into one), found next to the image by its name -- ``Stone_normal.png`` for
 ``Stone.jpg``, see ``relief_maps``.  It is stored like the image
-(``TextureRelief``), made stronger or
+(``TextureReliefRef``), made stronger or
 flatter by ``TextureReliefStrength`` (percent).  The relief is baked into the
 image (shaded from the top left of the picture): Coin's ``SoBumpMap`` is drawn
 by FreeCAD as a plain image and the shadow shader ignores it.
@@ -39,8 +39,9 @@ from pivy import coin
 from Utils import view_utils
 
 NODE_NAME = 'DisplayToolsTexture'
-PROPERTIES = ('TextureImage', 'TextureScale', 'TextureRotation', 'TextureSource',
-              'TextureRelief', 'TextureReliefSource', 'TextureReliefStrength')
+PROPERTIES = ('TextureImageRef', 'TextureScale', 'TextureRotation', 'TextureSource',
+              'TextureReliefRef', 'TextureReliefSource', 'TextureReliefStrength',
+              'TextureImage', 'TextureRelief')      # the last two: older documents
 SHADED_MODES = ('Flat Lines', 'Shaded')
 MAX_TRIANGLES = 400000
 DELAY_MS = 80
@@ -54,17 +55,29 @@ _selection_observer = None
 
 
 # ------------------------------------------------------------------ public API
+def _stored(obj, ref_name, legacy_name):
+    """Image file of a reference property, or of the copy older documents kept."""
+    from SceneFX import texture_store
+    ref = getattr(obj, ref_name, '') or ''
+    if ref:
+        return texture_store.path_of(obj.Document, ref)
+    path = getattr(obj, legacy_name, '') or ''
+    return path if path and os.path.isfile(path) else ''
+
+
 def image_of(obj):
     """Path of the texture image of ``obj``, or '' if it has none."""
     try:
-        path = getattr(obj, 'TextureImage', '') or ''
         # an empty TextureSource marks a texture taken away in the Appearance panel
-        # (a file property cannot be emptied)
         if 'TextureSource' in obj.PropertiesList and not obj.TextureSource:
             return ''
+        return _stored(obj, 'TextureImageRef', 'TextureImage')
     except Exception:
         return ''
-    return path if path and os.path.isfile(path) else ''
+
+
+def has_texture_properties(obj):
+    return any(n in obj.PropertiesList for n in ('TextureImageRef', 'TextureImage'))
 
 
 def relief_of(obj):
@@ -72,12 +85,11 @@ def relief_of(obj):
     if not image_of(obj):
         return ''
     try:
-        path = getattr(obj, 'TextureRelief', '') or ''
         if 'TextureReliefSource' in obj.PropertiesList and not obj.TextureReliefSource:
             return ''
+        return _stored(obj, 'TextureReliefRef', 'TextureRelief')
     except Exception:
         return ''
-    return path if path and os.path.isfile(path) else ''
 
 
 def relief_strength(obj):
@@ -91,10 +103,12 @@ def _set_relief(obj, relief_path):
         if 'TextureReliefSource' in obj.PropertiesList:
             obj.TextureReliefSource = ''
         return
+    from SceneFX import texture_store
     pl = obj.PropertiesList
-    if 'TextureRelief' not in pl:
-        obj.addProperty("App::PropertyFileIncluded", "TextureRelief", "Texture",
-                        "Relief map (normal or height map) laid with the image, kept in the document")
+    if 'TextureReliefRef' not in pl:
+        obj.addProperty("App::PropertyString", "TextureReliefRef", "Texture",
+                        "Where the relief map is (see the ShowRoom textures object)")
+        obj.setEditorMode('TextureReliefRef', 2)
     if 'TextureReliefStrength' not in pl:
         obj.addProperty("App::PropertyFloat", "TextureReliefStrength", "Texture",
                         "Strength of the relief in percent (0 = flat, 100 = as the map is)")
@@ -103,7 +117,7 @@ def _set_relief(obj, relief_path):
         obj.addProperty("App::PropertyString", "TextureReliefSource", "Texture",
                         "Name of the relief map the relief was made from")
         obj.setEditorMode('TextureReliefSource', 2)
-    obj.TextureRelief = relief_path
+    obj.TextureReliefRef = texture_store.ref_for(obj.Document, relief_path, relief=True)
     obj.TextureReliefSource = os.path.basename(relief_path)
 
 
@@ -136,10 +150,14 @@ def generate_relief(obj):
 
 def apply(obj, image_path, scale=None, rotation=None):
     """Give ``obj`` a texture (or replace the one it has)."""
+    from SceneFX import texture_store
+    texture_store.migrate(obj)
     pl = obj.PropertiesList
-    if 'TextureImage' not in pl:
-        obj.addProperty("App::PropertyFileIncluded", "TextureImage", "Texture",
-                        "Image laid on the object in the 3D view (kept inside the document)")
+    if 'TextureImageRef' not in pl:
+        obj.addProperty("App::PropertyString", "TextureImageRef", "Texture",
+                        "Where the image is: stock:NAME (comes with ShowRoom) or lib:NAME "
+                        "(kept once in the document, in the ShowRoom textures object)")
+        obj.setEditorMode('TextureImageRef', 2)
     if 'TextureScale' not in pl:
         obj.addProperty("App::PropertyLength", "TextureScale", "Texture",
                         "Size of one repetition of the image")
@@ -157,7 +175,7 @@ def apply(obj, image_path, scale=None, rotation=None):
         obj.addProperty("App::PropertyString", "TextureSource", "Texture",
                         "Name of the image the texture was made from")
         obj.setEditorMode('TextureSource', 2)       # bookkeeping: not shown
-    obj.TextureImage = image_path
+    obj.TextureImageRef = texture_store.ref_for(obj.Document, image_path)
     # the copy kept in the document may be renamed: remember where the image came from
     obj.TextureSource = os.path.basename(image_path)
     from SceneFX import relief_maps
@@ -585,7 +603,7 @@ def clear(obj):
     if 'TextureSource' in obj.PropertiesList:
         obj.TextureSource = ''
         schedule(obj.Document)
-    elif 'TextureImage' in obj.PropertiesList:
+    elif has_texture_properties(obj):
         remove(obj)
 
 
@@ -732,13 +750,23 @@ class _SelectionObserver:
 
 def sync_document(doc):
     """Bring the textured copies of ``doc`` in line with the texture properties."""
-    from SceneFX import texture_faces
+    from SceneFX import texture_faces, texture_store
     if not FreeCAD.GuiUp or doc is None:
         return
     try:
         objects = doc.Objects
     except ReferenceError:
         return
+    for obj in objects:
+        # older documents kept a copy of the image in each object: one copy in all
+        if 'TextureImage' in obj.PropertiesList or 'TextureRelief' in obj.PropertiesList:
+            try:
+                if texture_store.migrate(obj):
+                    FreeCAD.Console.PrintLog('ShowRoom: %s now refers to its texture\n'
+                                             % obj.Label)
+            except Exception as error:
+                FreeCAD.Console.PrintWarning('ShowRoom: texture of %s not converted: %s\n'
+                                             % (obj.Label, error))
     wanted = {}
     for obj in objects:
         if image_of(obj) or texture_faces.groups(obj):

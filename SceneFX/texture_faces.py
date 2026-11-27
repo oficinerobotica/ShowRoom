@@ -11,11 +11,11 @@ faces" group of the object:
                                     'Face3', 'Face7'... -- FreeCAD keeps these
                                     names up to date as the shape changes, as it
                                     does for a sketch attached to a face
-    TextureFacesImage<k>            the picture, kept in the document
+    TextureFacesImageRef<k>         where the picture is (see texture_store)
     TextureFacesSource<k>           name of the image it came from (hidden)
     TextureFacesScale<k>            size of one repetition
     TextureFacesRotation<k>         rotation of the image
-    TextureFacesRelief<k>           relief map, kept in the document (optional)
+    TextureFacesReliefRef<k>        where the relief map is (optional)
     TextureFacesReliefSource<k>     its name, '' for no relief (hidden)
     TextureFacesReliefStrength<k>   relief strength in percent
 
@@ -30,8 +30,8 @@ import FreeCAD
 PREFIX = 'TextureFaces'
 GROUP = 'Texture faces'
 _KEY_RE = re.compile(r'^' + PREFIX + r'(\d+)$')
-FIELDS = ('Image', 'Source', 'Scale', 'Rotation', 'Relief', 'ReliefSource', 'ReliefStrength',
-          'Names')
+FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'ReliefRef', 'ReliefSource',
+          'ReliefStrength', 'Names', 'Image', 'Relief')     # the last two: first prototype
 _UNSET = object()
 
 
@@ -69,6 +69,7 @@ def _all_keys(obj):
 def groups(obj):
     """The face groups of ``obj``: list of dicts (k, faces, image, source, scale, rotation,
     relief, relief_source, strength); groups without an image file are left out."""
+    from SceneFX import texture_store
     out = []
     try:
         names = obj.PropertiesList
@@ -80,11 +81,11 @@ def groups(obj):
             continue
         k = int(match.group(1))
         get = lambda field, default=None: getattr(obj, '%s%s%d' % (PREFIX, field, k), default)  # noqa
-        image = get('Image', '') or ''
+        image = texture_store.path_of(obj.Document, get('ImageRef', '') or '')
         if not image or not os.path.isfile(image):
             continue
         relief_source = get('ReliefSource', '') or ''
-        relief = get('Relief', '') or ''
+        relief = texture_store.path_of(obj.Document, get('ReliefRef', '') or '')
         if not relief_source or not os.path.isfile(relief):
             relief, relief_source = '', ''
         out.append(dict(k=k, faces=_face_names(obj, k), image=image,
@@ -141,23 +142,27 @@ def _write(obj, k, faces, s):
     """Create or update group ``k`` with the faces and settings ``s``."""
     p = lambda field: '%s%s%d' % (PREFIX, field, k)        # noqa: E731
     _set_faces(obj, k, faces)
-    _add(obj, 'App::PropertyFileIncluded', p('Image'), 'Image on these faces (kept in the document)')
+    from SceneFX import texture_store
+    _add(obj, 'App::PropertyString', p('ImageRef'), 'Where the image of these faces is',
+         hidden=True)
     _add(obj, 'App::PropertyString', p('Source'), 'Name of the image', hidden=True)
     _add(obj, 'App::PropertyLength', p('Scale'), 'Size of one repetition of the image')
     _add(obj, 'App::PropertyAngle', p('Rotation'), 'Rotation of the image on these faces')
-    if getattr(obj, p('Source'), None) != s['source'] or not getattr(obj, p('Image'), ''):
-        setattr(obj, p('Image'), s['image'])
+    if getattr(obj, p('Source'), None) != s['source'] or not getattr(obj, p('ImageRef'), ''):
+        setattr(obj, p('ImageRef'), texture_store.ref_for(obj.Document, s['image']))
         setattr(obj, p('Source'), s['source'])
     if abs(_num(getattr(obj, p('Scale'))) - s['scale']) > 1e-9:
         setattr(obj, p('Scale'), s['scale'])
     if abs(_num(getattr(obj, p('Rotation'))) - s['rotation']) > 1e-9:
         setattr(obj, p('Rotation'), s['rotation'])
     if s['relief_source']:
-        _add(obj, 'App::PropertyFileIncluded', p('Relief'), 'Relief map of these faces')
+        _add(obj, 'App::PropertyString', p('ReliefRef'), 'Where the relief map is',
+             hidden=True)
         _add(obj, 'App::PropertyString', p('ReliefSource'), 'Name of the relief map', hidden=True)
         _add(obj, 'App::PropertyFloat', p('ReliefStrength'), 'Relief strength in percent')
         if getattr(obj, p('ReliefSource')) != s['relief_source']:
-            setattr(obj, p('Relief'), s['relief'])
+            setattr(obj, p('ReliefRef'), texture_store.ref_for(obj.Document, s['relief'],
+                                                                relief=True))
             setattr(obj, p('ReliefSource'), s['relief_source'])
         if abs(float(getattr(obj, p('ReliefStrength'))) - s['strength']) > 1e-9:
             setattr(obj, p('ReliefStrength'), s['strength'])
