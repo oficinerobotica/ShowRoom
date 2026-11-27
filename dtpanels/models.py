@@ -112,6 +112,7 @@ class Model:
     icon = ''
     transaction = 'Edit'
     edited = None
+    request_refresh = None      # set by the panel: call it when something not watched changed
 
     def __init__(self, doc):
         self.doc = doc
@@ -565,6 +566,82 @@ class AppearanceModel(Model):
         # view properties are not always undone with the transaction: keep them for Cancel
         self.saved = [(o, {n: _copy(getattr(o.ViewObject, n)) for n in VIEW_PROPERTIES
                            if n in o.ViewObject.PropertiesList}) for o in owners]
+        # textures on single faces: the faces picked in the 3D view, kept while the
+        # panel is open (a click in the empty space does not lose them)
+        self.faces = []                 # [(owner, 'Face3'), ...]
+        self._restoring = False
+        self._read_selection()
+        self.mode = 'faces' if self.faces else 'object'
+        self._observer = _FacePicker(self)
+        import FreeCADGui
+        FreeCADGui.Selection.addObserver(self._observer)
+
+    # ------------------------------------------------------------------- faces
+    def _face_of(self, obj, sub):
+        """(owner, 'FaceN') for a picked face of one of our objects, else None."""
+        from SceneFX import textures
+        element = (sub or '').split('.')[-1]
+        if not element.startswith('Face') or obj is None:
+            return None
+        if '.' in (sub or ''):                     # 'Pad.Face3' picked on the Body
+            leaf = obj.Document.getObject(sub.split('.')[-2]) or obj
+        else:
+            leaf = obj
+        owner = textures.texture_owner(leaf)
+        if owner not in self.owners:
+            return None
+        if leaf is not owner and leaf is not textures._source(owner):
+            return None                             # a face of a feature that is not shown
+        return owner, element
+
+    def _read_selection(self):
+        """Add the faces now selected in FreeCAD (never takes any away)."""
+        import FreeCADGui
+        added = False
+        for item in FreeCADGui.Selection.getSelectionEx(self.doc.Name):
+            for sub in item.SubElementNames:
+                face = self._face_of(item.Object, sub)
+                if face is not None and face not in self.faces:
+                    self.faces.append(face)
+                    added = True
+        return added
+
+    def _restore_selection(self):
+        """Select our faces again after FreeCAD emptied its selection."""
+        import FreeCADGui
+        from SceneFX import textures
+        if self.mode != 'faces' or not self.faces:
+            return
+        self._restoring = True
+        try:
+            for owner, face in self.faces:
+                if _object_alive(owner):
+                    FreeCADGui.Selection.addSelection(textures._source(owner), face)
+        finally:
+            self._restoring = False
+
+    def _faces_changed(self):
+        if self.request_refresh is not None:
+            self.request_refresh()
+
+    def _face_targets(self):
+        """{owner: [faces]} of the picked faces."""
+        out = {}
+        for owner, face in self.faces:
+            out.setdefault(owner, []).append(face)
+        return out
+
+    def _first_face(self):
+        from SceneFX import texture_faces
+        if not self.faces:
+            return None
+        owner, face = self.faces[0]
+        return texture_faces.settings_of(owner, face)
+
+    def _set_faces(self, **changes):
+        from SceneFX import texture_faces
+        for owner, faces in self._face_targets().items():
+            texture_faces.set_faces(owner, faces, **changes)
 
     def alive(self):
         return all(_object_alive(o) for o in self.owners)
@@ -583,17 +660,25 @@ class AppearanceModel(Model):
 
     def structure(self):
         from SceneFX import textures
+        if self.mode == 'faces':
+            first = self._first_face()
+            return ('faces', len(self.faces), bool(first and first['image']),
+                    bool(first and first['relief']))
         textured = self._textured()
-        return (bool(textured), any(textures.relief_of(o) for o in textured))
+        return ('object', bool(textured), any(textures.relief_of(o) for o in textured))
 
     def _current(self):
         """The image as an option name: the bundled file it came from, the stored copy or ''."""
         from SceneFX import textures
-        owner = self.owners[0]
-        path = textures.image_of(owner)
+        if self.mode == 'faces':
+            first = self._first_face()
+            path, source = (first['image'], first['source']) if first else ('', '')
+        else:
+            owner = self.owners[0]
+            path = textures.image_of(owner)
+            source = getattr(owner, 'TextureSource', '') or os.path.basename(path)
         if not path:
             return ''
-        source = getattr(owner, 'TextureSource', '') or os.path.basename(path)
         for bundled, _ in bundled_textures():
             if os.path.basename(bundled) == source:
                 return bundled
@@ -609,6 +694,9 @@ class AppearanceModel(Model):
 
     def _set_texture(self, value):
         from SceneFX import textures
+        if self.mode == 'faces':
+            self._set_faces(image=value or '')
+            return
         for owner in self.owners:
             if value:
                 textures.apply(owner, value)
@@ -682,8 +770,61 @@ class AppearanceModel(Model):
             return None
         return param('Material' + name, label, kind, 'Shape', get, put, **extra)
 
+    def _target_params(self):
+        def put(value):
+            mode = 'faces' if value == 'Selected faces' else 'object'
+            if mode != self.mode:
+                self.mode = mode
+                if mode == 'faces':
+                    self._read_selection()
+                    self._restore_selection()
+        ps = [param('target', 'Apply to', 'enum', 'Apply to',
+                    lambda: 'Selected faces' if self.mode == 'faces' else 'Whole object', put,
+                    options=['Whole object', 'Selected faces'],
+                    tip='Whole object: colour, lines and texture of the objects. Selected '
+                        'faces: a texture of their own on the faces picked in the 3D view.')]
+        if self.mode == 'faces':
+            n = len(self.faces)
+            text = ('%d face%s selected. Click faces to add them, Ctrl+click to take one away.'
+                    % (n, '' if n == 1 else 's')) if n else \
+                'Click faces in the 3D view to pick them; Ctrl+click takes one away.'
+            ps.append(param('faces', text, 'note', 'Apply to', None, None,
+                            button='Clear' if n else '', action='clearfaces'))
+        return ps
+
+    def _texture_rows_faces(self):
+        first = self._first_face()
+        if not first or not first['image']:
+            return []
+
+        def put(name):
+            return lambda value: self._set_faces(**{name: float(value)})
+        scale = max(first['scale'], 1.0)
+        rows = [param('TextureScale', 'Size of one tile', 'number', 'Texture',
+                      lambda: self._first_face()['scale'], put('scale'), min=1,
+                      max=max(200, nice(scale * 3)), step=1, unit='mm', decimals=1,
+                      hardMin=0.01),
+                param('TextureRotation', 'Rotation', 'number', 'Texture',
+                      lambda: self._first_face()['rotation'], put('rotation'), min=0, max=360,
+                      step=5, unit='°', decimals=0)]
+        if first['relief']:
+            rows.append(param('TextureReliefStrength', 'Relief', 'number', 'Texture',
+                              lambda: self._first_face()['strength'], put('strength'), min=0,
+                              max=200, step=5, unit='%', decimals=0, hardMin=0,
+                              tip='0 = flat, 100 = the relief map as it is'))
+        rows.append(param('projection', '"None" gives the faces back to the texture of the '
+                          'whole object.', 'note', 'Texture', None, None))
+        return rows
+
     def params(self):
-        ps = [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
+        ps = self._target_params()
+        if self.mode == 'faces':
+            ps.append(param('Texture', 'Texture', 'gallery', 'Texture', self._current,
+                            self._set_texture, browseLabel='Your image…',
+                            tip='The image for the selected faces; "None" gives them back '
+                                'to the object\'s texture'))
+            return [p for p in ps + self._texture_rows_faces() if p is not None]
+        ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
               self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
                            step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100),
               self._material_param('Shininess', 'Shininess', 'number', min=0, max=1, step=0.05,
@@ -772,6 +913,14 @@ class AppearanceModel(Model):
         if name == 'fit':
             for owner in self._textured():
                 owner.TextureScale = textures.default_scale(owner)
+        elif name == 'clearfaces':
+            import FreeCADGui
+            self.faces = []
+            self._restoring = True
+            try:
+                FreeCADGui.Selection.clearSelection()
+            finally:
+                self._restoring = False
         elif name == 'relief':
             from PySide import QtCore, QtGui
             QtGui.QGuiApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -808,6 +957,11 @@ class AppearanceModel(Model):
 
     def on_close(self, accepted):
         from SceneFX import textures
+        try:
+            import FreeCADGui
+            FreeCADGui.Selection.removeObserver(self._observer)
+        except Exception:
+            pass
         if accepted:
             # "None" leaves empty texture properties: tidy them away
             for owner in self.owners:
@@ -823,6 +977,52 @@ class AppearanceModel(Model):
                         setattr(owner.ViewObject, name, value)
                 except Exception:
                     pass
+
+
+class _FacePicker:
+    """While the Appearance panel is open: faces clicked are added, Ctrl+click takes one
+    away, and a click in the empty space does not lose them (they are selected again)."""
+
+    def __init__(self, model):
+        self.model = model
+        self._pending = False
+
+    def _ours(self, doc):
+        return self.model.mode == 'faces' and doc == self.model.doc.Name
+
+    def addSelection(self, doc, obj, sub, pos):
+        if self._ours(doc) and self.model._read_selection():
+            self.model._faces_changed()
+
+    def setSelection(self, doc):
+        self.addSelection(doc, None, None, None)
+
+    def removeSelection(self, doc, obj, sub):
+        m = self.model
+        if not self._ours(doc) or m._restoring:
+            return
+        document = m.doc
+        face = m._face_of(document.getObject(obj) if obj else None, sub)
+        if face in m.faces:
+            m.faces.remove(face)
+            m._faces_changed()
+
+    def clearSelection(self, doc):
+        m = self.model
+        if m.mode != 'faces' or m._restoring or not m.faces or self._pending:
+            return
+        # FreeCAD empties its selection before selecting what was clicked: put ours back after
+        from PySide import QtCore
+        self._pending = True
+
+        def restore():
+            self._pending = False
+            try:
+                if m.alive():
+                    m._restore_selection()
+            except Exception:
+                pass
+        QtCore.QTimer.singleShot(0, restore)
 
 
 SHAPE_COLORS = ['#cccccc', '#e59a40', '#3d7cc9', '#c94a3d', '#4f9d5a', '#2b2b2b']

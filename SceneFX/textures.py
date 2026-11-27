@@ -320,18 +320,10 @@ def _build():
     normal_binding.value = coin.SoNormalBinding.PER_VERTEX
     body.addChild(normal_binding)
 
-    textured = coin.SoSeparator()
-    body.addChild(textured)
-    textured.addChild(_named(coin.SoTexture2Transform(), 'Transform'))
-    root.addChild(_named(coin.SoInfo(), 'ImageInfo'))     # what the texture holds
-    texture = _named(coin.SoTexture2(), 'Image')
-    texture.model = coin.SoTexture2.MODULATE
-    textured.addChild(texture)
-    textured.addChild(_named(coin.SoTextureCoordinate2(), 'UV'))
-    uv_binding = coin.SoTextureCoordinateBinding()
-    uv_binding.value = coin.SoTextureCoordinateBinding.PER_VERTEX
-    textured.addChild(uv_binding)
-    textured.addChild(_named(coin.SoFaceSet(), 'Faces'))
+    # texture coordinates of every triangle; each layer below draws some faces
+    # (the object's texture, then each group of faces with its own image)
+    body.addChild(_named(coin.SoTextureCoordinate2(), 'UV'))
+    body.addChild(_named(coin.SoGroup(), 'Layers'))
 
     # Selected and preselected faces, drawn over the image in FreeCAD's
     # highlight colors.  They reuse the points above (same depth again), each
@@ -356,16 +348,128 @@ def _part(root, suffix):
 
 def _set_geometry(root, nodes):
     points, normals, uv, count = _triangles(*nodes)
-    faces = _part(root, 'Faces')
-    faces.numVertices.setNum(0)
     for suffix, field, values in (('Points', 'point', points), ('Normals', 'vector', normals),
                                   ('UV', 'point', uv)):
         target = getattr(_part(root, suffix), field)
         target.setNum(0)
         if values:
             target.setValues(0, len(values), values)
-    if count:
-        faces.numVertices.setValues(0, count, [3] * count)
+
+
+def _triangle_count(root):
+    return _part(root, 'Points').point.getNum() // 3
+
+
+def _face_starts(source):
+    """First triangle of each face of ``source`` (and the total at the end)."""
+    starts = [0]
+    faces = _find_type(source.ViewObject.RootNode, 'SoBrepFaceSet')
+    field = faces.getField('partIndex') if faces is not None else None
+    if field is not None:
+        for count in coin.cast(field, 'SoMFInt32').getValues(0):
+            starts.append(starts[-1] + count)
+    return starts
+
+
+def _layers(source, owner):
+    """What to draw: list of (faces, image, relief, strength, scale, rotation).
+
+    ``faces`` is None for "every face not in a group"."""
+    from SceneFX import texture_faces
+    out = []
+    taken = set()
+    for g in texture_faces.groups(owner):
+        faces = [f for f in g['faces'] if f not in taken]
+        taken.update(faces)
+        if faces:
+            out.append((tuple(faces), g['image'], g['relief'],
+                        g['strength'] if g['relief'] else 0.0, g['scale'], g['rotation']))
+    image = image_of(owner)
+    if image:
+        relief = relief_of(owner)
+        scale = getattr(owner, 'TextureScale', 50.0)
+        angle = getattr(owner, 'TextureRotation', 0.0)
+        out.insert(0, (None if taken else (), image, relief,
+                       relief_strength(owner) if relief else 0.0,
+                       max(float(getattr(scale, 'Value', scale)), 1e-6),
+                       float(getattr(angle, 'Value', angle))))
+    return out, taken
+
+
+def _triangle_index(faces, taken, starts, total):
+    """coordIndex of the triangles of ``faces`` (() = all, None = all but ``taken``)."""
+    if faces == () or (faces is None and not taken) or len(starts) < 2:
+        ranges = [(0, total)] if faces is None or faces == () else []
+    else:
+        wanted = range(1, len(starts)) if faces is None else \
+            [int(f[4:]) for f in faces if f[4:].isdigit()]
+        ranges = []
+        for face in wanted:
+            if faces is None and ('Face%d' % face) in taken:
+                continue
+            if 1 <= face < len(starts):
+                first, last = min(starts[face - 1], total), min(starts[face], total)
+                if last > first:
+                    ranges.append((first, last))
+    index = []
+    for first, last in ranges:
+        for t in range(first, last):
+            v = 3 * t
+            index += (v, v + 1, v + 2, -1)
+    return index
+
+
+def _new_layer():
+    layer = coin.SoSeparator()
+    layer.addChild(coin.SoInfo())                       # 0: what the layer holds
+    layer.addChild(coin.SoTexture2Transform())          # 1
+    texture = coin.SoTexture2()                         # 2
+    texture.model = coin.SoTexture2.MODULATE
+    layer.addChild(texture)
+    normals = coin.SoNormalBinding()
+    normals.value = coin.SoNormalBinding.PER_VERTEX_INDEXED
+    layer.addChild(normals)
+    uv = coin.SoTextureCoordinateBinding()
+    uv.value = coin.SoTextureCoordinateBinding.PER_VERTEX_INDEXED
+    layer.addChild(uv)
+    layer.addChild(coin.SoIndexedFaceSet())             # 5
+    return layer
+
+
+def _update_layers(root, source, owner, signature):
+    """Bring the layers in line with the object's texture and face groups."""
+    layers, taken = _layers(source, owner)
+    group = _part(root, 'Layers')
+    starts, total = None, _triangle_count(root)
+    for i, (faces, image, relief, strength, scale, angle) in enumerate(layers):
+        # FreeCAD keeps a new image under the name of the old copy: compare the files too
+        key = repr((signature, faces, sorted(taken) if faces is None else None,
+                    _stamp(image), _stamp(relief) if relief else None, round(strength, 1)))
+        if i < group.getNumChildren():
+            layer = group.getChild(i)
+        else:
+            layer = _new_layer()
+            group.addChild(layer)
+        info = layer.getChild(0)
+        if info.string.getValue().getString() != key:
+            info.string = key
+            if starts is None:
+                starts = _face_starts(source)
+            index = _triangle_index(faces, taken, starts, total)
+            shape = layer.getChild(5)
+            shape.coordIndex.setNum(0)
+            if index:
+                shape.coordIndex.setValues(0, len(index), index)
+            _load_image(layer.getChild(2), image, relief, strength)
+        transform = layer.getChild(1)
+        angle *= 0.017453292519943295
+        if abs(transform.scaleFactor.getValue()[0] - 1.0 / scale) > 1e-12:
+            transform.scaleFactor = (1.0 / scale, 1.0 / scale)
+        if abs(transform.rotation.getValue() - angle) > 1e-9:
+            transform.rotation = angle
+    while group.getNumChildren() > len(layers):
+        group.removeChild(group.getNumChildren() - 1)
+    return bool(layers)
 
 
 def _signature(nodes):
@@ -394,17 +498,7 @@ def _update(source, owner):
         _set_geometry(root, nodes)
         info.string = signature
 
-    _update_image(root, owner)
-
-    scale = getattr(owner, 'TextureScale', 50.0)
-    scale = max(float(getattr(scale, 'Value', scale)), 1e-6)
-    angle = getattr(owner, 'TextureRotation', 0.0)
-    angle = float(getattr(angle, 'Value', angle)) * 0.017453292519943295
-    transform = _part(root, 'Transform')
-    if abs(transform.scaleFactor.getValue()[0] - 1.0 / scale) > 1e-12:
-        transform.scaleFactor = (1.0 / scale, 1.0 / scale)
-    if abs(transform.rotation.getValue() - angle) > 1e-9:
-        transform.rotation = angle
+    drawn = _update_layers(root, source, owner, signature)
 
     _watch_mode(source, vobj)
     mode = str(getattr(vobj, 'DisplayMode', 'Flat Lines'))
@@ -413,7 +507,7 @@ def _update(source, owner):
     offset = _part(root, 'Offset')
     if bool(offset.on.getValue()) != (mode == 'Flat Lines'):
         offset.on = (mode == 'Flat Lines')
-    show = bool(vobj.Visibility) and mode in SHADED_MODES and bool(image_of(owner))
+    show = bool(vobj.Visibility) and mode in SHADED_MODES and drawn
     switch = view_utils.find_child(root, NODE_NAME + 'Switch')
     wanted = coin.SO_SWITCH_ALL if show else coin.SO_SWITCH_NONE
     if switch.whichChild.getValue() != wanted:
@@ -457,26 +551,13 @@ def _baked(path, relief, strength):
     return data
 
 
-def _update_image(root, owner):
-    """The texture: the image file, or the image shaded by its relief.
+def _load_image(texture, path, relief, strength):
+    """Give ``texture`` the image file, or the image shaded by its relief.
 
     Coin's SoBumpMap is no use here (FreeCAD draws it as a plain image, and the
     shadow shader ignores it), so the relief is baked into the picture, lit
     from the top left of the image: it works with shadows and AO, but does not
     follow the lights of the scene."""
-    texture = _part(root, 'Image')
-    info = view_utils.find_child(root, NODE_NAME + 'ImageInfo')
-    path = image_of(owner)
-    relief = relief_of(owner)
-    strength = relief_strength(owner) if relief else 0.0
-    # FreeCAD keeps a new image under the name of the old copy: compare the files too
-    if relief and strength > 0:
-        wanted = repr(('relief', _stamp(path), _stamp(relief), round(strength, 1)))
-    else:
-        wanted = repr(('file', _stamp(path)))
-    if info.string.getValue().getString() in (wanted, 'failed ' + wanted):
-        return
-    info.string = wanted
     if relief and strength > 0:
         try:
             pixels = _baked(path, relief, strength)
@@ -487,7 +568,6 @@ def _update_image(root, owner):
             w, h, nc, data = pixels
             texture.image.setValue(coin.SbVec2s(w, h), nc, data)
             return
-        info.string = 'failed ' + wanted        # warn once, show the plain image
     texture.filename = ''
     texture.filename = path
 
@@ -552,7 +632,7 @@ def _show_faces(obj, suffix, subnames, color):
     runs = []
     if subnames:
         starts = _ranges(obj, root)
-        total = _part(root, 'Faces').numVertices.getNum()
+        total = _triangle_count(root)
         for sub in subnames:
             if sub == '':
                 runs = [(0, total)]
@@ -650,6 +730,7 @@ class _SelectionObserver:
 
 def sync_document(doc):
     """Bring the textured copies of ``doc`` in line with the texture properties."""
+    from SceneFX import texture_faces
     if not FreeCAD.GuiUp or doc is None:
         return
     try:
@@ -658,7 +739,7 @@ def sync_document(doc):
         return
     wanted = {}
     for obj in objects:
-        if 'TextureImage' in obj.PropertiesList and image_of(obj):
+        if image_of(obj) or texture_faces.groups(obj):
             source = _source(obj)
             wanted.setdefault(source.Name, (source, obj))
     if wanted:
@@ -722,7 +803,7 @@ def schedule(doc):
 
 class _AppObserver:
     def slotChangedObject(self, obj, prop):
-        if prop in PROPERTIES:
+        if prop in PROPERTIES or prop.startswith('TextureFaces'):
             schedule(obj.Document)
         elif prop in ('Shape', 'Tip', 'Visibility'):
             try:

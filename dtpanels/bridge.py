@@ -179,6 +179,10 @@ class Bridge(QtCore.QObject):
         self._refresh_timer.timeout.connect(self.refresh)
         self._observer = _DocObserver(self)
         App.addDocumentObserver(self._observer)
+        try:
+            model.request_refresh = self.schedule_refresh
+        except Exception:
+            pass
 
     def _build(self):
         self._params = {}
