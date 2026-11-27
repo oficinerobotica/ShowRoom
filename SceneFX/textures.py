@@ -622,6 +622,8 @@ def _show_faces(obj, suffix, subnames, color):
     """Highlight the faces ``subnames`` ('Face3', ...; '' = all) of ``obj``; None clears."""
     try:
         root = view_utils.find_child(obj.ViewObject.RootNode, NODE_NAME)
+        if str(getattr(obj.ViewObject, 'SelectionStyle', '')) == 'BoundBox':
+            subnames = None         # FreeCAD draws a box, not the faces: so do we
     except Exception:
         return
     if root is None:

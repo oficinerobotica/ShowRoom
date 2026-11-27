@@ -575,6 +575,21 @@ class AppearanceModel(Model):
         self._observer = _FacePicker(self)
         import FreeCADGui
         FreeCADGui.Selection.addObserver(self._observer)
+        # selection drawn as a bounding box: the colours and images stay visible
+        self.selection_styles = []
+        from SceneFX import textures
+        views = []
+        for o in owners:
+            for v in (o.ViewObject, getattr(textures._source(o), 'ViewObject', None)):
+                if v is not None and v not in views:
+                    views.append(v)
+        for v in views:
+            try:
+                if 'SelectionStyle' in v.PropertiesList and str(v.SelectionStyle) != 'BoundBox':
+                    self.selection_styles.append((v, str(v.SelectionStyle)))
+                    v.SelectionStyle = 'BoundBox'
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------- faces
     def _face_of(self, obj, sub):
@@ -662,7 +677,7 @@ class AppearanceModel(Model):
         from SceneFX import textures
         if self.mode == 'faces':
             first = self._first_face()
-            return ('faces', len(self.faces), bool(first and first['image']),
+            return ('faces', bool(self.faces), bool(first and first['image']),
                     bool(first and first['relief']))
         textured = self._textured()
         return ('object', bool(textured), any(textures.relief_of(o) for o in textured))
@@ -770,27 +785,65 @@ class AppearanceModel(Model):
             return None
         return param('Material' + name, label, kind, 'Shape', get, put, **extra)
 
-    def _target_params(self):
+    def mode_buttons(self):
+        return [dict(name='mode:body', label='Body', active=self.mode == 'object'),
+                dict(name='mode:faces', label='Faces', active=self.mode == 'faces'),
+                dict(name='clearfaces', label='Clear')]
+
+    def _set_mode(self, mode):
+        if mode != self.mode:
+            self.mode = mode
+            if mode == 'faces':
+                self._read_selection()
+                self._restore_selection()
+
+    # per-face colour, transparency and shininess: one material per face of the shown shape
+    def _face_materials(self):
+        """[(view object, number of faces, [face indices])] for the picked faces."""
+        from SceneFX import textures
+        out = []
+        for owner, faces in self._face_targets().items():
+            source = textures._source(owner)
+            vo = getattr(source, 'ViewObject', None)
+            if vo is None or 'ShapeAppearance' not in vo.PropertiesList:
+                continue
+            try:
+                count = len(source.Shape.Faces)
+            except Exception:
+                continue
+            index = [int(f[4:]) - 1 for f in faces if f[4:].isdigit() and 0 < int(f[4:]) <= count]
+            if index:
+                out.append((vo, count, index))
+        return out
+
+    def _face_material_param(self, name, label, kind, **extra):
+        scale = 100.0 if name == 'Transparency' else 1.0
+
+        def get():
+            targets = self._face_materials()
+            if not targets:
+                return '#cccccc' if kind == 'color' else 0.0
+            vo, _count, index = targets[0]
+            materials = vo.ShapeAppearance
+            m = materials[index[0]] if index[0] < len(materials) else materials[0]
+            value = getattr(m, name)
+            return hex_color(value) if kind == 'color' else float(value) * scale
+
         def put(value):
-            mode = 'faces' if value == 'Selected faces' else 'object'
-            if mode != self.mode:
-                self.mode = mode
-                if mode == 'faces':
-                    self._read_selection()
-                    self._restore_selection()
-        ps = [param('target', 'Apply to', 'enum', 'Apply to',
-                    lambda: 'Selected faces' if self.mode == 'faces' else 'Whole object', put,
-                    options=['Whole object', 'Selected faces'],
-                    tip='Whole object: colour, lines and texture of the objects. Selected '
-                        'faces: a texture of their own on the faces picked in the 3D view.')]
-        if self.mode == 'faces':
-            n = len(self.faces)
-            text = ('%d face%s selected. Click faces to add them, Ctrl+click to take one away.'
-                    % (n, '' if n == 1 else 's')) if n else \
-                'Click faces in the 3D view to pick them; Ctrl+click takes one away.'
-            ps.append(param('faces', text, 'note', 'Apply to', None, None,
-                            button='Clear' if n else '', action='clearfaces'))
-        return ps
+            for vo, count, index in self._face_materials():
+                materials = list(vo.ShapeAppearance)
+                if len(materials) < count:              # one material for all: one per face
+                    materials = [_copy_material(materials[i] if i < len(materials) else materials[0])
+                                 for i in range(count)]
+                for i in index:
+                    m = materials[i]
+                    if kind == 'color':
+                        alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
+                        m.DiffuseColor = rgb(value) + (alpha,)
+                    else:
+                        setattr(m, name, float(value) / scale)
+                vo.ShapeAppearance = materials
+        return param('Face' + name, label, kind, 'Shape', get, put, **extra)
 
     def _texture_rows_faces(self):
         first = self._first_face()
@@ -813,16 +866,25 @@ class AppearanceModel(Model):
                               max=200, step=5, unit='%', decimals=0, hardMin=0,
                               tip='0 = flat, 100 = the relief map as it is'))
         rows.append(param('projection', '"None" gives the faces back to the texture of the '
-                          'whole object.', 'note', 'Texture', None, None))
+                          'body.', 'note', 'Texture', None, None))
         return rows
 
     def params(self):
-        ps = self._target_params()
+        ps = []
         if self.mode == 'faces':
+            if self.faces:
+                ps += [self._face_material_param('DiffuseColor', 'Color', 'color',
+                                                 presets=SHAPE_COLORS),
+                       self._face_material_param('Transparency', 'Transparency', 'number',
+                                                 min=0, max=100, step=5, unit='%', decimals=0,
+                                                 hardMin=0, hardMax=100),
+                       self._face_material_param('Shininess', 'Shininess', 'number', min=0,
+                                                 max=1, step=0.05, hardMin=0, hardMax=1,
+                                                 tip='0 = matte, 1 = small sharp highlights')]
             ps.append(param('Texture', 'Texture', 'gallery', 'Texture', self._current,
                             self._set_texture, browseLabel='Your image…',
                             tip='The image for the selected faces; "None" gives them back '
-                                'to the object\'s texture'))
+                                'to the texture of the body'))
             return [p for p in ps + self._texture_rows_faces() if p is not None]
         ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
               self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
@@ -889,10 +951,21 @@ class AppearanceModel(Model):
 
     def info(self):
         textured = self._textured()
-        out = [dict(label='Objects', value=str(len(self.owners)), status='none', gauge=-1)]
-        if textured:
+        if self.mode == 'faces':
+            n = len(self.faces)
+            picked = ('%d face%s' % (n, '' if n == 1 else 's')) if n else 'click faces'
+        else:
+            n = len(self.owners)
+            picked = '%d bod%s' % (n, 'y' if n == 1 else 'ies')
+        out = [dict(label='Selected', value=picked, status='none', gauge=-1)]
+        if self.mode == 'faces':
+            first = self._first_face()
+            path = first['image'] if first else ''
+        else:
+            path = textured[0].TextureImage if textured else ''
+        if path:
             from PySide import QtGui
-            image = QtGui.QImageReader(textured[0].TextureImage).size()
+            image = QtGui.QImageReader(path).size()
             size = '%d × %d px' % (image.width(), image.height()) if image.isValid() else '?'
             out.append(dict(label='Texture', value=size, status='none', gauge=-1))
         else:
@@ -902,7 +975,7 @@ class AppearanceModel(Model):
     def actions(self):
         acts = [dict(name='reset', label='Default look')]
         if self._textured():
-            acts.insert(0, dict(name='fit', label='Texture size from the object'))
+            acts.insert(0, dict(name='fit', label='Texture size from the body'))
         return acts
 
     def hint(self):
@@ -913,6 +986,10 @@ class AppearanceModel(Model):
         if name == 'fit':
             for owner in self._textured():
                 owner.TextureScale = textures.default_scale(owner)
+        elif name == 'mode:body':
+            self._set_mode('object')
+        elif name == 'mode:faces':
+            self._set_mode('faces')
         elif name == 'clearfaces':
             import FreeCADGui
             self.faces = []
@@ -960,6 +1037,15 @@ class AppearanceModel(Model):
         try:
             import FreeCADGui
             FreeCADGui.Selection.removeObserver(self._observer)
+        except Exception:
+            pass
+        for v, style in self.selection_styles:
+            try:
+                v.SelectionStyle = style
+            except Exception:
+                pass
+        try:
+            textures.refresh_selection(self.doc)        # faces highlighted again on the images
         except Exception:
             pass
         if accepted:
@@ -1027,6 +1113,17 @@ class _FacePicker:
 
 SHAPE_COLORS = ['#cccccc', '#e59a40', '#3d7cc9', '#c94a3d', '#4f9d5a', '#2b2b2b']
 LINE_COLORS = ['#191919', '#ffffff', '#3d7cc9', '#c94a3d']
+
+
+def _copy_material(m):
+    out = App.Material()
+    for name in ('AmbientColor', 'DiffuseColor', 'SpecularColor', 'EmissiveColor', 'Shininess',
+                 'Transparency'):
+        try:
+            setattr(out, name, getattr(m, name))
+        except Exception:
+            pass
+    return out
 
 
 def _copy(value):

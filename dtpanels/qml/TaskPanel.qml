@@ -92,6 +92,33 @@ Item {
             }
         }
 
+        // ---- mode buttons (Appearance: Body / Faces / Clear) --------------------------------
+        Rectangle {
+            width: parent.width
+            height: visible ? modeRow.height + Math.round(16 * th.s) : 0
+            radius: Math.round(6 * th.s)
+            color: th.card
+            visible: bridge.modeButtons.length > 0
+            Row {
+                id: modeRow
+                x: Math.round(8 * th.s); y: Math.round(8 * th.s)
+                width: parent.width - 2 * Math.round(8 * th.s)
+                spacing: Math.round(6 * th.s)
+                Repeater {
+                    model: bridge.modeButtons
+                    PillButton {
+                        th: root.th
+                        label: modelData.label
+                        active: modelData.active === true
+                        width: Math.floor((modeRow.width - modeRow.spacing * (bridge.modeButtons.length - 1))
+                                          / bridge.modeButtons.length)
+                        height: Math.round(30 * th.s)
+                        onClicked: bridge.trigger(modelData.name)
+                    }
+                }
+            }
+        }
+
         // ---- hint + actions --------------------------------------------------------------
         Rectangle {
             width: parent.width

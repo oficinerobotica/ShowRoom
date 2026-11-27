@@ -9,6 +9,8 @@ A *model* (see models.py) describes what the panel edits:
     edited                                object put in edit mode (or None)
     params()                              list of parameter dicts, see below
     hidden(), info(), actions(), active_actions(), hint(), galleries()
+    mode_buttons()                        optional row of buttons over the hint (name, label,
+                                          active), as wide as the panel; a click is trigger(name)
     watched()                             objects whose changes refresh the panel
     structure()                           a change of this value rebuilds the sections
     trigger(name)                         action buttons; may return ("close",) or
@@ -242,6 +244,8 @@ class Bridge(QtCore.QObject):
     galleries = QtCore.Property("QVariant", lambda self: self._safe(self.model.galleries, {}),
                                 notify=valuesChanged)
     hint = QtCore.Property(str, lambda self: self._safe(self.model.hint, ""), notify=stateChanged)
+    modeButtons = QtCore.Property("QVariant", lambda self: self._safe(
+        getattr(self.model, "mode_buttons", lambda: []), []), notify=stateChanged)
     error = QtCore.Property(str, lambda self: self._error, notify=stateChanged)
     searchable = QtCore.Property(bool, lambda self: bool(getattr(self.model, "searchable", False)),
                                  constant=True)
@@ -467,8 +471,11 @@ class _WidgetForm(QtWidgets.QWidget):
             item = self.buttons.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        for a in self.bridge.actions:
+        for a in list(self.bridge.modeButtons) + list(self.bridge.actions):
             b = QtWidgets.QPushButton(a["label"])
+            if "active" in a:
+                b.setCheckable(True)
+                b.setChecked(bool(a["active"]))
             b.clicked.connect(lambda _=False, n=a["name"]: self.bridge.trigger(n))
             self.buttons.addWidget(b)
         old = self.body
