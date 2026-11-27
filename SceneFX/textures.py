@@ -794,6 +794,178 @@ def sync_document(doc):
                 _forget_mode(obj)
     if wanted:
         refresh_selection(doc)
+    if _outlines:
+        _sync_outlines(doc)
+
+
+# ------------------------------------------------------------------ outline
+# The Appearance panel keeps the faces it works on itself, so that FreeCAD does
+# not paint them with the selection colour (the change would not be seen): it
+# draws their edges instead, with this outline.
+OUTLINE_NAME = NODE_NAME + 'Outline'
+OUTLINE_WIDTH = 3.0
+_outlines = {}          # (document, source object) -> [face names]
+
+
+def show_outline(obj, faces):
+    """Draw the edges of ``faces`` ('Face3', ...) of ``obj`` (its Tip for a Body); [] hides."""
+    source = _source(obj)
+    try:
+        key = (source.Document.Name, source.Name)
+    except Exception:
+        return
+    faces = sorted(set(f for f in faces if f.startswith('Face')), key=lambda n: (len(n), n))
+    if faces:
+        _outlines[key] = faces
+    else:
+        _outlines.pop(key, None)
+    _draw_outline(source, faces)
+
+
+def hide_outlines(doc=None):
+    for key in list(_outlines):
+        if doc is None or key[0] == doc.Name:
+            documents = FreeCAD.listDocuments()
+            d = documents.get(key[0])
+            source = d.getObject(key[1]) if d is not None else None
+            _outlines.pop(key, None)
+            if source is not None:
+                _draw_outline(source, [])
+
+
+def _edge_runs(vp_root):
+    """(points, [indices of Edge1], [of Edge2], ...) as the view provider draws them, or None."""
+    edges = _find_type(vp_root, 'SoBrepEdgeSet')
+    coords = view_utils.find_child_of_type(vp_root, 'Coordinate3')
+    if edges is None or coords is None:
+        return None
+    runs, run = [], []
+    for i in edges.coordIndex.getValues(0):
+        if i < 0:
+            runs.append(run)
+            run = []
+        else:
+            run.append(i)
+    if run:
+        runs.append(run)
+    return coords.point, runs
+
+
+def _outline_points(source, faces):
+    """Polylines, in the coordinates of the view provider, of the edges of ``faces``."""
+    shape = getattr(source, 'Shape', None)
+    if shape is None or shape.isNull():
+        return []
+    all_edges = shape.Edges
+    index = {}
+    for i, e in enumerate(all_edges):
+        index.setdefault(e.hashCode(), i)
+    wanted = []
+    for name in faces:
+        try:
+            face = shape.getElement(name)
+        except Exception:
+            continue
+        for e in face.Edges:
+            i = index.get(e.hashCode())
+            if i is None:
+                i = next((j for j, other in enumerate(all_edges) if other.isSame(e)), None)
+            if i is not None and i not in wanted:
+                wanted.append(i)
+    drawn = _edge_runs(source.ViewObject.RootNode)
+    if drawn is not None and len(drawn[1]) == len(all_edges):
+        points, runs = drawn
+        count = points.getNum()
+        return [[tuple(points[j].getValue()) for j in runs[i] if j < count]
+                for i in wanted if len(runs[i]) > 1]
+    # the view provider draws its edges another way: discretize them here
+    inverse = shape.Placement.inverse()
+    length = max(shape.BoundBox.DiagonalLength, 1e-6)
+    lines = []
+    for i in wanted:
+        try:
+            pts = all_edges[i].discretize(Deflection=length * 0.0005)
+        except Exception:
+            continue
+        lines.append([tuple(inverse.multVec(p)) for p in pts])
+    return [line for line in lines if len(line) > 1]
+
+
+def _new_outline():
+    root = coin.SoSeparator()
+    root.setName(OUTLINE_NAME)
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    root.addChild(pick)
+    # with real-time shadows the shadow shader would colour the lines: as for the compass rose
+    root.addChild(coin.SoShaderProgram())
+    no_shadow = view_utils.new_node('SoShadowStyle')
+    if no_shadow is not None:
+        view_utils.set_field(no_shadow, 'style', 'NO_SHADOWING')
+        root.addChild(no_shadow)
+    light = coin.SoLightModel()
+    light.model = coin.SoLightModel.BASE_COLOR
+    root.addChild(light)
+    material = coin.SoMaterial()
+    material.setName(OUTLINE_NAME + 'Color')
+    root.addChild(material)
+    style = coin.SoDrawStyle()
+    style.lineWidth = OUTLINE_WIDTH
+    root.addChild(style)
+    coords = coin.SoCoordinate3()
+    coords.setName(OUTLINE_NAME + 'Points')
+    root.addChild(coords)
+    lines = coin.SoLineSet()
+    lines.setName(OUTLINE_NAME + 'Lines')
+    root.addChild(lines)
+    return root
+
+
+def _draw_outline(source, faces):
+    try:
+        vobj = source.ViewObject
+        vp_root = vobj.RootNode
+    except Exception:
+        return
+    root = view_utils.find_child(vp_root, OUTLINE_NAME)
+    if not faces or not bool(getattr(vobj, 'Visibility', True)):
+        if root is not None:
+            vp_root.removeChild(root)
+        return
+    lines = _outline_points(source, faces)
+    if not lines:
+        if root is not None:
+            vp_root.removeChild(root)
+        return
+    if root is None:
+        root = _new_outline()
+        vp_root.addChild(root)
+    view_utils.find_child(root, OUTLINE_NAME + 'Color').diffuseColor = \
+        _color('SelectionColor', 0x1cad1cff)
+    points = [p for line in lines for p in line]
+    coords = view_utils.find_child(root, OUTLINE_NAME + 'Points')
+    coords.point.setNum(len(points))
+    coords.point.setValues(0, len(points), points)
+    counts = [len(line) for line in lines]
+    strip = view_utils.find_child(root, OUTLINE_NAME + 'Lines')
+    strip.numVertices.setNum(len(counts))
+    strip.numVertices.setValues(0, len(counts), counts)
+
+
+def _sync_outlines(doc):
+    """The shape changed: draw the outlines of ``doc`` again."""
+    for (doc_name, name), faces in list(_outlines.items()):
+        if doc_name != doc.Name:
+            continue
+        source = doc.getObject(name)
+        if source is None:
+            _outlines.pop((doc_name, name), None)
+        else:
+            try:
+                _draw_outline(source, faces)
+            except Exception as error:
+                FreeCAD.Console.PrintLog('ShowRoom: outline of %s skipped: %s\n'
+                                         % (source.Label, error))
 
 
 # ----------------------------------------------------------------------- hooks
@@ -838,7 +1010,7 @@ class _AppObserver:
         elif prop in ('Shape', 'Tip', 'Visibility'):
             try:
                 doc = obj.Document
-                if doc.Name in _textured_docs:
+                if doc.Name in _textured_docs or any(k[0] == doc.Name for k in _outlines):
                     schedule(doc)
             except Exception:
                 pass

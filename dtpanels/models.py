@@ -566,30 +566,20 @@ class AppearanceModel(Model):
         # view properties are not always undone with the transaction: keep them for Cancel
         self.saved = [(o, {n: _copy(getattr(o.ViewObject, n)) for n in VIEW_PROPERTIES
                            if n in o.ViewObject.PropertiesList}) for o in owners]
-        # textures on single faces: the faces picked in the 3D view, kept while the
-        # panel is open (a click in the empty space does not lose them)
+        # textures on single faces: the panel keeps the faces picked in the 3D view
+        # itself and draws their outline; FreeCAD's selection is emptied, so that its
+        # colour does not hide the changes (a click in the empty space loses nothing)
         self.faces = []                 # [(owner, 'Face3'), ...]
-        self._restoring = False
+        self._clearing = False
+        self._clear_pending = False
         self._read_selection()
         self.mode = 'faces' if self.faces else 'object'
         self._observer = _FacePicker(self)
         import FreeCADGui
         FreeCADGui.Selection.addObserver(self._observer)
-        # selection drawn as a bounding box: the colours and images stay visible
-        self.selection_styles = []
-        from SceneFX import textures
-        views = []
-        for o in owners:
-            for v in (o.ViewObject, getattr(textures._source(o), 'ViewObject', None)):
-                if v is not None and v not in views:
-                    views.append(v)
-        for v in views:
-            try:
-                if 'SelectionStyle' in v.PropertiesList and str(v.SelectionStyle) != 'BoundBox':
-                    self.selection_styles.append((v, str(v.SelectionStyle)))
-                    v.SelectionStyle = 'BoundBox'
-            except Exception:
-                pass
+        if self.mode == 'faces':
+            self._take_selection()
+            self._show_outline()
 
     # ------------------------------------------------------------------- faces
     def _face_of(self, obj, sub):
@@ -621,21 +611,69 @@ class AppearanceModel(Model):
                     added = True
         return added
 
-    def _restore_selection(self):
-        """Select our faces again after FreeCAD emptied its selection."""
+    def _pick(self, obj, sub):
+        """A face clicked in the 3D view: added, or taken away with Ctrl. True if ours."""
+        face = self._face_of(obj, sub)
+        if face is None:
+            return False
+        from PySide import QtCore, QtWidgets
+        ctrl = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ControlModifier)
+        if ctrl and face in self.faces:
+            self.faces.remove(face)
+        elif face not in self.faces:
+            self.faces.append(face)
+        self._take_selection()
+        self._faces_changed()
+        return True
+
+    def _take_selection(self):
+        """Empty FreeCAD's selection once it has finished selecting what was clicked."""
+        if self._clear_pending:
+            return
+        from PySide import QtCore
+        self._clear_pending = True
+
+        def clear():
+            self._clear_pending = False
+            if self.mode != 'faces' or not self.alive():
+                return
+            import FreeCADGui
+            self._clearing = True
+            try:
+                FreeCADGui.Selection.clearSelection(self.doc.Name)
+            except Exception:
+                pass
+            finally:
+                self._clearing = False
+        QtCore.QTimer.singleShot(0, clear)
+
+    def _select_in_freecad(self):
+        """Give the faces back to FreeCAD's selection (when the panel closes)."""
         import FreeCADGui
         from SceneFX import textures
-        if self.mode != 'faces' or not self.faces:
-            return
-        self._restoring = True
+        self._clearing = True
         try:
             for owner, face in self.faces:
                 if _object_alive(owner):
                     FreeCADGui.Selection.addSelection(textures._source(owner), face)
+        except Exception:
+            pass
         finally:
-            self._restoring = False
+            self._clearing = False
+
+    def _show_outline(self):
+        from SceneFX import textures
+        for owner in self.owners:
+            if not _object_alive(owner):
+                continue
+            faces = [f for o, f in self.faces if o is owner] if self.mode == 'faces' else []
+            try:
+                textures.show_outline(owner, faces)
+            except Exception as error:
+                App.Console.PrintLog('ShowRoom: face outline skipped: %s\n' % error)
 
     def _faces_changed(self):
+        self._show_outline()
         if self.request_refresh is not None:
             self.request_refresh()
 
@@ -795,7 +833,8 @@ class AppearanceModel(Model):
             self.mode = mode
             if mode == 'faces':
                 self._read_selection()
-                self._restore_selection()
+                self._take_selection()
+            self._show_outline()
 
     # per-face colour, transparency and shininess: one material per face of the shown shape
     def _face_materials(self):
@@ -980,6 +1019,9 @@ class AppearanceModel(Model):
         return acts
 
     def hint(self):
+        if self.mode == 'faces':
+            return ('Click faces to add them, Ctrl+click to take one away. '
+                    'OK keeps the changes, Cancel puts everything back.')
         return 'Changes show right away; OK keeps them, Cancel puts everything back.'
 
     def trigger(self, name):
@@ -992,13 +1034,9 @@ class AppearanceModel(Model):
         elif name == 'mode:faces':
             self._set_mode('faces')
         elif name == 'clearfaces':
-            import FreeCADGui
             self.faces = []
-            self._restoring = True
-            try:
-                FreeCADGui.Selection.clearSelection()
-            finally:
-                self._restoring = False
+            self._take_selection()
+            self._show_outline()
         elif name == 'relief':
             from PySide import QtCore, QtGui
             QtGui.QGuiApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -1040,15 +1078,12 @@ class AppearanceModel(Model):
             FreeCADGui.Selection.removeObserver(self._observer)
         except Exception:
             pass
-        for v, style in self.selection_styles:
-            try:
-                v.SelectionStyle = style
-            except Exception:
-                pass
         try:
-            textures.refresh_selection(self.doc)        # faces highlighted again on the images
+            textures.hide_outlines(self.doc)
         except Exception:
             pass
+        if self.mode == 'faces':
+            self._select_in_freecad()                   # the faces are FreeCAD's again
         if accepted:
             # "None" leaves empty texture properties: tidy them away
             for owner in self.owners:
@@ -1073,49 +1108,27 @@ class AppearanceModel(Model):
 
 
 class _FacePicker:
-    """While the Appearance panel is open: faces clicked are added, Ctrl+click takes one
-    away, and a click in the empty space does not lose them (they are selected again)."""
+    """While the Appearance panel is open, in Faces mode: a face clicked is added to the
+    panel's faces, Ctrl+click takes it away; FreeCAD's own selection is then emptied."""
 
     def __init__(self, model):
         self.model = model
-        self._pending = False
 
     def _ours(self, doc):
-        return self.model.mode == 'faces' and doc == self.model.doc.Name
+        m = self.model
+        return m.mode == 'faces' and not m._clearing and doc == m.doc.Name
 
     def addSelection(self, doc, obj, sub, pos):
-        if self._ours(doc) and self.model._read_selection():
-            self.model._faces_changed()
+        if not self._ours(doc):
+            return
+        m = self.model
+        m._pick(m.doc.getObject(obj) if obj else None, sub)
 
     def setSelection(self, doc):
-        self.addSelection(doc, None, None, None)
-
-    def removeSelection(self, doc, obj, sub):
-        m = self.model
-        if not self._ours(doc) or m._restoring:
-            return
-        document = m.doc
-        face = m._face_of(document.getObject(obj) if obj else None, sub)
-        if face in m.faces:
-            m.faces.remove(face)
-            m._faces_changed()
-
-    def clearSelection(self, doc):
-        m = self.model
-        if m.mode != 'faces' or m._restoring or not m.faces or self._pending:
-            return
-        # FreeCAD empties its selection before selecting what was clicked: put ours back after
-        from PySide import QtCore
-        self._pending = True
-
-        def restore():
-            self._pending = False
-            try:
-                if m.alive():
-                    m._restore_selection()
-            except Exception:
-                pass
-        QtCore.QTimer.singleShot(0, restore)
+        # a whole selection given at once (from the tree, a script): take its faces
+        if self._ours(doc) and self.model._read_selection():
+            self.model._take_selection()
+            self.model._faces_changed()
 
 
 SHAPE_COLORS = ['#cccccc', '#e59a40', '#3d7cc9', '#c94a3d', '#4f9d5a', '#2b2b2b']
