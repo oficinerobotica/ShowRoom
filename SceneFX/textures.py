@@ -352,6 +352,9 @@ def _build():
     for suffix in ('Selected', 'Preselected'):      # the hovered face is drawn last
         highlight = coin.SoSeparator()
         highlight.addChild(_named(coin.SoMaterial(), suffix + 'Color'))
+        overall = coin.SoMaterialBinding()             # not the per-face one of the image
+        overall.value = coin.SoMaterialBinding.OVERALL
+        highlight.addChild(overall)
         highlight.addChild(_named(coin.SoGroup(), suffix))
         body.addChild(highlight)
     return root
