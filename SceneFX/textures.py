@@ -1116,28 +1116,6 @@ class _AppObserver:
 _mode_sensors = {}          # (document, object) -> SoFieldSensor on the mode switch
 
 
-def _faces_material(vp_root):
-    """FreeCAD's material node of the faces: the last one before the face set."""
-    node_type = coin.SoType.fromName('SoBrepFaceSet')
-    if node_type.isBad():
-        return None
-    search = coin.SoSearchAction()
-    search.setType(node_type)
-    search.setInterest(coin.SoSearchAction.FIRST)
-    search.setSearchingAll(True)
-    search.apply(vp_root)
-    path = search.getPath()
-    if path is None or path.getLength() < 2:
-        return None
-    parent = path.getNodeFromTail(1)
-    found = None
-    for i in range(path.getIndexFromTail(0)):
-        child = parent.getChild(i)
-        if child.isOfType(coin.SoMaterial.getClassTypeId()):
-            found = child
-    return found
-
-
 def _watch_mode(source, vobj):
     key = (source.Document.Name, source.Name)
     try:
@@ -1153,14 +1131,7 @@ def _watch_mode(source, vobj):
         schedule(FreeCAD.listDocuments().get(doc_name))
     sensor = coin.SoFieldSensor(changed, None)
     sensor.attach(switch.whichChild)
-    # the faces' material (shininess, transparency) is a view property: FreeCAD's
-    # document observer does not see it change, its material node does
-    material_sensor = None
-    material = _faces_material(vobj.RootNode)
-    if material is not None:
-        material_sensor = coin.SoNodeSensor(changed, None)
-        material_sensor.attach(material)
-    _mode_sensors[key] = (switch, sensor, changed, material_sensor)
+    _mode_sensors[key] = (switch, sensor, changed)
 
 
 def _forget_mode(source):
@@ -1171,12 +1142,10 @@ def _forget_mode(source):
     entry = _mode_sensors.pop(key, None)
     _material_keys.pop(key, None)
     if entry is not None:
-        for sensor in (entry[1], entry[3] if len(entry) > 3 else None):
-            try:
-                if sensor is not None:
-                    sensor.detach()
-            except Exception:
-                pass
+        try:
+            entry[1].detach()
+        except Exception:
+            pass
 
 
 def install():

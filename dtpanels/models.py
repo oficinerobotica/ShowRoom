@@ -586,6 +586,15 @@ SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=10
              tip='0 % = matte, 100 % = glossy (a small bright highlight)')
 
 
+def _texture_follows(doc):
+    """The textured faces take the new material too (also done by the view observer)."""
+    try:
+        from SceneFX import textures
+        textures.schedule(doc)
+    except Exception:
+        pass
+
+
 class AppearanceModel(Model):
     """Colour, transparency, lines, points and texture of the selected objects."""
     title = 'Appearance'
@@ -858,6 +867,7 @@ class AppearanceModel(Model):
             elif kind == 'color':
                 for vo in legacy:
                     vo.ShapeColor = rgb(value)
+            _texture_follows(self.doc)
         if legacy and kind != 'color':
             return None
         return param('Material' + name, label, kind, 'Shape', get, put, **extra)
@@ -928,6 +938,7 @@ class AppearanceModel(Model):
                         if name == 'Shininess':
                             m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                 vo.ShapeAppearance = materials
+            _texture_follows(self.doc)
         return param('Face' + name, label, kind, 'Shape', get, put, **extra)
 
     def _texture_rows_faces(self):
