@@ -310,22 +310,39 @@ def without(root, switches):
     """``root``, or a copy of the groups above the nodes ``switches`` (addresses) with
     those nodes left out: the rest of the scene is shared, not copied.  Used to take a
     transparent part out of a pass without taking out the Part / assembly holding it.
-    Returns None when nothing is left."""
+    Returns None when nothing is left.
+
+    Polled several times a second (view_rig._watch): the search of the whole tree runs
+    again only when the document changed (``forget_copies``) or a group on the way to a
+    transparent part changed its children; hovering a face changes neither."""
     if not switches:
         return root
-    # nothing changed under root since last time (Coin gives a group a new id when
-    # anything below it changes): no need to search again
-    quick = (root.getNodeId(), frozenset(switches))
-    known = _seen.get(node_address(root))
-    if known is not None and known[0] == quick:
-        return known[1]
-    result = _without(root, switches)
-    _seen[node_address(root)] = (quick, result)
+    address = node_address(root)
+    stamp = (_generation, frozenset(switches))
+    known = _seen.get(address)
+    if known is not None and known[0] == stamp and known[2] == _describe(root, known[1]):
+        return known[3]
+    found, above = _search(root, switches)
+    if not found:
+        result = root
+    elif address in found:
+        result = None
+    else:
+        result = _copy(root, found, above)
+    _seen[address] = (stamp, above, _describe(root, above), result)
     return result
 
 
-def _without(root, switches):
-    found = {}                          # address -> wrapper of the switches under root
+def forget_copies():
+    """The document changed (objects added, removed, regrouped, undo...): search again."""
+    global _generation
+    _generation += 1
+    _seen.clear()
+
+
+def _search(root, switches):
+    """The switches of ``switches`` under ``root`` and the groups above them."""
+    found = {}                          # address -> wrapper
     search = coin.SoSearchAction()
     search.setType(coin.SoSwitch.getClassTypeId())
     search.setInterest(coin.SoSearchAction.ALL)
@@ -336,20 +353,19 @@ def _without(root, switches):
         tail = paths[i].getTail()
         if node_address(tail) in switches:
             found[node_address(tail)] = tail
-    if not found:
-        return root
-    above = set()                       # the groups to copy: everything above a switch
-    for address, wrapper in found.items():
+    above = set()
+    for wrapper in found.values():
         for path in _paths_to(root, wrapper):
             for j in range(path.getLength() - 1):
                 above.add(node_address(path.getNode(j)))
-    if node_address(root) in found:
-        return None
-    # the copy is polled several times a second (view_rig._watch): give back the same
-    # one while the groups it copies hold the same children, so that nothing redraws
-    key = [node_address(root), tuple(sorted(found))]
+    return found, above
 
-    def describe(node):
+
+def _describe(root, above):
+    """What the groups in ``above`` hold and show now: cheap, it walks only them."""
+    key = []
+
+    def walk(node):
         if node_address(node) not in above:
             return
         children = [node.getChild(i) for i in range(node.getNumChildren())]
@@ -357,44 +373,39 @@ def _without(root, switches):
             if node.isOfType(coin.SoSwitch.getClassTypeId()) else None
         key.append((node_address(node), which, tuple(node_address(c) for c in children)))
         for child in children:
-            describe(child)
-    describe(root)
-    key = tuple(key)
-    cached = _copies.get(key[0])
-    if cached is not None and cached[0] == key:
-        return cached[1]
+            walk(child)
+    walk(root)
+    return tuple(key)
 
-    def copy(node):
-        address = node_address(node)
-        if address in found:
-            return None
-        if address not in above:
-            return node                 # shared as it is
-        if node.isOfType(coin.SoSwitch.getClassTypeId()):
-            group = coin.SoGroup()      # keep what the switch shows now
-            which = node.whichChild.getValue()
-            if which == coin.SO_SWITCH_ALL:
-                children = range(node.getNumChildren())
-            elif 0 <= which < node.getNumChildren():
-                children = [which]
-            else:
-                children = []
-        else:
-            group = coin.SoSeparator() if node.isOfType(coin.SoSeparator.getClassTypeId()) \
-                else coin.SoGroup()
+
+def _copy(node, found, above):
+    address = node_address(node)
+    if address in found:
+        return None
+    if address not in above:
+        return node                     # shared as it is
+    if node.isOfType(coin.SoSwitch.getClassTypeId()):
+        group = coin.SoGroup()          # keep what the switch shows now
+        which = node.whichChild.getValue()
+        if which == coin.SO_SWITCH_ALL:
             children = range(node.getNumChildren())
-        for i in children:
-            child = copy(node.getChild(i))
-            if child is not None:
-                group.addChild(child)
-        return group
-    result = copy(root)
-    _copies[key[0]] = (key, result)
-    return result
+        elif 0 <= which < node.getNumChildren():
+            children = [which]
+        else:
+            children = []
+    else:
+        group = coin.SoSeparator() if node.isOfType(coin.SoSeparator.getClassTypeId()) \
+            else coin.SoGroup()
+        children = range(node.getNumChildren())
+    for i in children:
+        child = _copy(node.getChild(i), found, above)
+        if child is not None:
+            group.addChild(child)
+    return group
 
 
-_copies = {}        # root address -> (what the copy was made from, the copy)
-_seen = {}          # root address -> ((node id, switches), what without() gave)
+_seen = {}          # root address -> (stamp, groups above, their description, result)
+_generation = 0     # bumped by forget_copies
 
 
 def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=False):

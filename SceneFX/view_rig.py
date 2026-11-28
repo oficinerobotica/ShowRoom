@@ -483,24 +483,31 @@ class _DocumentObserver:
 
     def slotCreatedObject(self, obj):
         pauses.created(obj)         # a new sketch: pause before Sketcher opens it
+        view_utils.forget_copies()
         schedule_sync(obj.Document)
 
     def slotDeletedObject(self, obj):
+        view_utils.forget_copies()
         schedule_sync(obj.Document)
 
     def slotUndoDocument(self, doc):
+        view_utils.forget_copies()
         schedule_sync(doc)
 
     def slotRedoDocument(self, doc):
+        view_utils.forget_copies()
         schedule_sync(doc)
 
     def slotFinishRestoreDocument(self, doc):
+        view_utils.forget_copies()
         schedule_sync(doc)
 
     def slotActivateDocument(self, doc):
         schedule_sync(doc)
 
     def slotChangedObject(self, obj, prop):
+        if prop in ('Group', 'LinkedObject', 'ElementList'):
+            view_utils.forget_copies()  # regrouped: the AO copy is searched again
         # the model moved or changed: the shadow maps follow it
         if prop in ('Shape', 'Placement', 'Visibility', 'Mesh', 'Points'):
             try:
