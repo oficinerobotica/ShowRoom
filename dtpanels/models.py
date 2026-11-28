@@ -586,6 +586,19 @@ SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=10
              tip='0 % = matte, 100 % = glossy (a small bright highlight)')
 
 
+def _redraw_faces(vo):
+    """Make FreeCAD draw the new face colours now.  Its face node keeps what it drew
+    (colours included) until the node itself changes: new values of colours already
+    split by face did not show until a face was highlighted or the selection changed."""
+    try:
+        from SceneFX import textures
+        faces = textures._find_type(vo.RootNode, 'SoBrepFaceSet')
+        if faces is not None:
+            faces.touch()
+    except Exception:
+        pass
+
+
 class AppearanceModel(Model):
     """Colour, transparency, lines, points and texture of the selected objects."""
     title = 'Appearance'
@@ -949,6 +962,7 @@ class AppearanceModel(Model):
                         if name == 'Shininess':
                             m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                 vo.ShapeAppearance = materials
+                _redraw_faces(vo)
         return param('Face' + name, label, kind, 'Shape', get, put, **extra)
 
     def _texture_rows_faces(self):
