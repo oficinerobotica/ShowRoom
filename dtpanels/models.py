@@ -650,10 +650,12 @@ class AppearanceModel(Model):
 
     def _selected_faces(self):
         """Our faces now in FreeCAD's selection (resolved to the feature that shows them:
-        the arguments of the selection observer name the top object inside an assembly)."""
+        the arguments of the selection observer name the top object inside an assembly).
+        All documents: in an assembly the parts are often links to other files, so the
+        body lives in its own document while the click is made in the assembly's."""
         import FreeCADGui
         out = []
-        for item in FreeCADGui.Selection.getSelectionEx(self.doc.Name):
+        for item in FreeCADGui.Selection.getSelectionEx('*'):
             for sub in item.SubElementNames:
                 face = self._face_of(item.Object, sub)
                 if face is not None and face not in out:
@@ -691,7 +693,7 @@ class AppearanceModel(Model):
             import FreeCADGui
             self._clearing = True
             try:
-                FreeCADGui.Selection.clearSelection(self.doc.Name)
+                FreeCADGui.Selection.clearSelection()      # all documents
             except Exception:
                 pass
             finally:
@@ -1081,9 +1083,31 @@ class AppearanceModel(Model):
 
     def hint(self):
         if self.mode == 'faces':
-            return ('Click faces to add them, Ctrl+click to take one away. '
+            text = ('Click faces to add them, Ctrl+click to take one away. '
                     'OK keeps the changes, Cancel puts everything back.')
-        return 'Changes show right away; OK keeps them, Cancel puts everything back.'
+        else:
+            text = 'Changes show right away; OK keeps them, Cancel puts everything back.'
+        linked = self._linked_files()
+        if linked:
+            text += ('\nChanges made on a link are saved in its source file: %s.'
+                     % ', '.join(linked))
+        return text
+
+    def _linked_files(self):
+        """The files of the objects shown through a link from the document being worked in."""
+        try:
+            import FreeCADGui
+            here = FreeCADGui.ActiveDocument.Document
+        except Exception:
+            return []
+        files = []
+        for owner in self.owners:
+            doc = owner.Document
+            if doc.Name != here.Name:
+                name = os.path.basename(doc.FileName) or doc.Label
+                if name not in files:
+                    files.append(name)
+        return files
 
     def trigger(self, name):
         from SceneFX import textures
@@ -1179,7 +1203,7 @@ class _FacePicker:
 
     def _ours(self, doc):
         m = self.model
-        return m.mode == 'faces' and not m._clearing and doc == m.doc.Name
+        return m.mode == 'faces' and not m._clearing     # any document: see _selected_faces
 
     def __init__(self, model):
         self.model = model
