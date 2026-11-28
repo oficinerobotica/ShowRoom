@@ -31,7 +31,7 @@ PREFIX = 'TextureFaces'
 GROUP = 'Texture faces'
 _KEY_RE = re.compile(r'^' + PREFIX + r'(\d+)$')
 FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'ReliefRef', 'ReliefSource',
-          'ReliefStrength', 'Names', 'Image', 'Relief')     # the last two: first prototype
+          'ReliefStrength', 'Names')
 _UNSET = object()
 
 
@@ -82,11 +82,11 @@ def groups(obj):
         k = int(match.group(1))
         get = lambda field, default=None: getattr(obj, '%s%s%d' % (PREFIX, field, k), default)  # noqa
         image = texture_store.path_of(obj.Document, get('ImageRef', '') or '')
-        if not image or not os.path.isfile(image):
+        if not image:
             continue
         relief_source = get('ReliefSource', '') or ''
         relief = texture_store.path_of(obj.Document, get('ReliefRef', '') or '')
-        if not relief_source or not os.path.isfile(relief):
+        if not relief_source or not relief:
             relief, relief_source = '', ''
         out.append(dict(k=k, faces=_face_names(obj, k), image=image,
                         source=get('Source', '') or os.path.basename(image),
@@ -263,8 +263,3 @@ def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=
     for k in new.values():
         _write(obj, k, members[k], settings[k])
     textures.schedule(obj.Document)
-
-
-def clear_all(obj):
-    for g in groups(obj):
-        _delete(obj, g['k'])

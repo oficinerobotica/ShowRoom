@@ -31,7 +31,6 @@ flatter by ``TextureReliefStrength`` (percent).  The relief is baked into the
 image (shaded from the top left of the picture): Coin's ``SoBumpMap`` is drawn
 by FreeCAD as a plain image and the shadow shader ignores it.
 """
-import bisect
 import os
 
 import FreeCAD
@@ -42,7 +41,7 @@ from Utils import view_utils
 NODE_NAME = 'DisplayToolsTexture'
 PROPERTIES = ('TextureImageRef', 'TextureScale', 'TextureRotation', 'TextureSource',
               'TextureReliefRef', 'TextureReliefSource', 'TextureReliefStrength',
-              'TextureImage', 'TextureRelief')      # the last two: older documents
+              'TextureImage')       # older documents kept the image itself
 SHADED_MODES = ('Flat Lines', 'Shaded')
 MAX_TRIANGLES = 400000
 DELAY_MS = 80
@@ -56,13 +55,13 @@ _selection_observer = None
 
 
 # ------------------------------------------------------------------ public API
-def _stored(obj, ref_name, legacy_name):
+def _stored(obj, ref_name, legacy_name=None):
     """Image file of a reference property, or of the copy older documents kept."""
     from SceneFX import texture_store
     ref = getattr(obj, ref_name, '') or ''
     if ref:
         return texture_store.path_of(obj.Document, ref)
-    path = getattr(obj, legacy_name, '') or ''
+    path = getattr(obj, legacy_name, '') or '' if legacy_name else ''
     return path if path and os.path.isfile(path) else ''
 
 
@@ -88,7 +87,7 @@ def relief_of(obj):
     try:
         if 'TextureReliefSource' in obj.PropertiesList and not obj.TextureReliefSource:
             return ''
-        return _stored(obj, 'TextureReliefRef', 'TextureRelief')
+        return _stored(obj, 'TextureReliefRef')
     except Exception:
         return ''
 
@@ -325,14 +324,12 @@ def _build():
     style = coin.SoDrawStyle()
     style.style = coin.SoDrawStyle.FILLED
     body.addChild(style)
-    # the image gives the colour; shininess and transparency come from the faces'
-    # own material (see _update_material), one value per face when they differ
-    material = _named(coin.SoMaterial(), 'Material')
-    material.diffuseColor = (1, 1, 1)
+    material = coin.SoMaterial()
+    material.diffuseColor = (1, 1, 1)               # the image gives the color
     material.ambientColor = (0.25, 0.25, 0.25)
     material.specularColor = (0.08, 0.08, 0.08)
     body.addChild(material)
-    binding = _named(coin.SoMaterialBinding(), 'MaterialBinding')
+    binding = coin.SoMaterialBinding()
     binding.value = coin.SoMaterialBinding.OVERALL
     body.addChild(binding)
     body.addChild(_named(coin.SoCoordinate3(), 'Points'))
@@ -352,9 +349,6 @@ def _build():
     for suffix in ('Selected', 'Preselected'):      # the hovered face is drawn last
         highlight = coin.SoSeparator()
         highlight.addChild(_named(coin.SoMaterial(), suffix + 'Color'))
-        overall = coin.SoMaterialBinding()             # not the per-face one of the image
-        overall.value = coin.SoMaterialBinding.OVERALL
-        highlight.addChild(overall)
         highlight.addChild(_named(coin.SoGroup(), suffix))
         body.addChild(highlight)
     return root
@@ -435,16 +429,12 @@ def _triangle_index(faces, taken, starts, total):
                 first, last = min(starts[face - 1], total), min(starts[face], total)
                 if last > first:
                     ranges.append((first, last))
-    index, face_of = [], []
+    index = []
     for first, last in ranges:
-        face = max(bisect.bisect_right(starts, first) - 1, 0)
         for t in range(first, last):
-            while face + 1 < len(starts) - 1 and t >= starts[face + 1]:
-                face += 1
             v = 3 * t
             index += (v, v + 1, v + 2, -1)
-            face_of.append(face)
-    return index, face_of
+    return index
 
 
 def _new_layer():
@@ -483,13 +473,11 @@ def _update_layers(root, source, owner, signature):
             info.string = key
             if starts is None:
                 starts = _face_starts(source)
-            index, face_of = _triangle_index(faces, taken, starts, total)
+            index = _triangle_index(faces, taken, starts, total)
             shape = layer.getChild(5)
             shape.coordIndex.setNum(0)
-            shape.materialIndex.setNum(0)
             if index:
                 shape.coordIndex.setValues(0, len(index), index)
-                shape.materialIndex.setValues(0, len(face_of), face_of)
             _load_image(layer.getChild(2), image, relief, strength)
         transform = layer.getChild(1)
         angle *= 0.017453292519943295
@@ -521,7 +509,6 @@ def _update(source, owner):
     if root is None:
         root = _build()
         vp_root.addChild(root)
-        _material_keys.pop((source.Document.Name, source.Name), None)
 
     info = view_utils.find_child(root, NODE_NAME + 'Info')
     signature = _signature(nodes)
@@ -530,7 +517,6 @@ def _update(source, owner):
         info.string = signature
 
     drawn = _update_layers(root, source, owner, signature)
-    _update_material(root, source)
 
     _watch_mode(source, vobj)
     mode = str(getattr(vobj, 'DisplayMode', 'Flat Lines'))
@@ -546,61 +532,6 @@ def _update(source, owner):
         switch.whichChild = wanted
 
 
-def _update_material(root, source):
-    """Shininess, highlight colour and transparency of the faces, on the textured copy."""
-    try:
-        materials = list(source.ViewObject.ShapeAppearance)
-    except Exception:
-        materials = []
-    if not materials:
-        return
-    try:
-        count = len(source.Shape.Faces)
-    except Exception:
-        count = 1
-    if len(materials) != count:
-        materials = materials[:1]
-
-    def rgb(c):
-        return tuple(float(x) for x in tuple(c)[:3])
-    specular = [rgb(m.SpecularColor) for m in materials]
-    shininess = [float(m.Shininess) for m in materials]
-    transparency = [min(max(float(m.Transparency), 0.0), 1.0) for m in materials]
-    uniform = len(set(zip(specular, shininess, transparency))) == 1
-    if uniform:
-        specular, shininess, transparency = specular[:1], shininess[:1], transparency[:1]
-    key = repr((specular, shininess, transparency))
-    material = _part(root, 'Material')
-    binding = _part(root, 'MaterialBinding')
-    if material is None or binding is None:
-        return
-    try:
-        owner_key = (source.Document.Name, source.Name)
-    except Exception:
-        return
-    if _material_keys.get(owner_key) == key:
-        return
-    n = len(specular)
-    material.diffuseColor.setValues(0, n, [(1.0, 1.0, 1.0)] * n)
-    material.diffuseColor.setNum(n)
-    material.ambientColor.setValues(0, n, [(0.25, 0.25, 0.25)] * n)
-    material.ambientColor.setNum(n)
-    material.specularColor.setValues(0, n, specular)
-    material.specularColor.setNum(n)
-    material.shininess.setValues(0, n, shininess)
-    material.shininess.setNum(n)
-    material.transparency.setValues(0, n, transparency)
-    material.transparency.setNum(n)
-    wanted = coin.SoMaterialBinding.OVERALL if uniform else \
-        coin.SoMaterialBinding.PER_FACE_INDEXED
-    if binding.value.getValue() != wanted:
-        binding.value = wanted
-    _material_keys[owner_key] = key
-
-
-_material_keys = {}     # (document, object) -> what the copy's material shows
-
-
 _baked_cache = {}       # (image stamp, relief stamp, strength) -> (w, h, components, bytes)
 
 
@@ -610,7 +541,7 @@ def _pixels(image, fmt):
     image = image.convertToFormat(fmt)
     w, h = image.width(), image.height()
     line = image.bytesPerLine()
-    raw = bytes(image.constBits()) if hasattr(image, 'constBits') else bytes(image.bits())
+    raw = bytes(image.constBits())
     return np.frombuffer(raw[:line * h], dtype=np.uint8).reshape(h, line)[:, :w * 4].reshape(h, w, 4)
 
 
@@ -639,12 +570,8 @@ def _baked(path, relief, strength):
 
 
 def _load_image(texture, path, relief, strength):
-    """Give ``texture`` the image file, or the image shaded by its relief.
-
-    Coin's SoBumpMap is no use here (FreeCAD draws it as a plain image, and the
-    shadow shader ignores it), so the relief is baked into the picture, lit
-    from the top left of the image: it works with shadows and AO, but does not
-    follow the lights of the scene."""
+    """Give ``texture`` the image file, or the image shaded by its relief (see the top
+    of this module: the relief is baked, it does not follow the lights of the scene)."""
     if relief and strength > 0:
         try:
             pixels = _baked(path, relief, strength)
@@ -695,12 +622,7 @@ def _ranges(obj, root):
     cached = _face_ranges.get(key)
     if cached is not None and cached[0] == signature:
         return cached[1]
-    starts = [0]
-    faces = _find_type(obj.ViewObject.RootNode, 'SoBrepFaceSet')
-    field = faces.getField('partIndex') if faces is not None else None
-    if field is not None:
-        for count in coin.cast(field, 'SoMFInt32').getValues(0):
-            starts.append(starts[-1] + count)
+    starts = _face_starts(obj)
     _face_ranges[key] = (signature, starts)
     return starts
 
@@ -828,7 +750,7 @@ def sync_document(doc):
         return
     for obj in objects:
         # older documents kept a copy of the image in each object: one copy in all
-        if 'TextureImage' in obj.PropertiesList or 'TextureRelief' in obj.PropertiesList:
+        if 'TextureImage' in obj.PropertiesList:
             try:
                 if texture_store.migrate(obj):
                     FreeCAD.Console.PrintLog('ShowRoom: %s now refers to its texture\n'
@@ -1143,7 +1065,6 @@ def _forget_mode(source):
     except Exception:
         return
     entry = _mode_sensors.pop(key, None)
-    _material_keys.pop(key, None)
     if entry is not None:
         try:
             entry[1].detach()

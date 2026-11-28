@@ -21,7 +21,6 @@ import hashlib
 import os
 import tempfile
 
-import FreeCAD
 
 STOCK_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          'Resources', 'Textures')
@@ -64,8 +63,6 @@ def path_of(doc, ref):
         lib = library(doc)
         if lib is not None and name in lib.PropertiesList:
             path = getattr(lib, name) or ''
-    elif kind == 'file':                    # not stored (kept for scripts)
-        path = name
     return path if path and os.path.isfile(path) else ''
 
 
@@ -147,31 +144,25 @@ def collect_garbage(doc):
 
 
 def migrate(obj):
-    """Move the copies an object kept itself (older ShowRoom) into references.
-
-    Returns True if something changed."""
-    changed = False
-    doc = obj.Document
-    pl = obj.PropertiesList
-    for old, new, relief, source in (('TextureImage', 'TextureImageRef', False, 'TextureSource'),
-                                     ('TextureRelief', 'TextureReliefRef', True,
-                                      'TextureReliefSource')):
-        if old not in pl or obj.getTypeIdOfProperty(old) != 'App::PropertyFileIncluded':
-            continue
-        path = getattr(obj, old, '') or ''
-        ref = ''
-        if path and os.path.isfile(path):
-            # a ShowRoom image with the same content: refer to it by name
-            stock = os.path.join(STOCK_DIR, getattr(obj, source, '') or os.path.basename(path))
-            if os.path.isfile(stock) and _hash(stock) == _hash(path):
-                ref = 'stock:' + os.path.basename(stock)
-            else:
-                ref = ref_for(doc, path, relief=relief)
-        if new not in obj.PropertiesList:
-            obj.addProperty('App::PropertyString', new, 'Texture', 'Where the image is (see '
-                            'the ShowRoom textures object)')
-            obj.setEditorMode(new, 2)
-        setattr(obj, new, ref)
-        obj.removeProperty(old)
-        changed = True
-    return changed
+    """Move the copy of the image an object kept itself (ShowRoom 1.3 and older) into a
+    reference.  Returns True if something changed."""
+    if 'TextureImage' not in obj.PropertiesList or \
+            obj.getTypeIdOfProperty('TextureImage') != 'App::PropertyFileIncluded':
+        return False
+    path = getattr(obj, 'TextureImage', '') or ''
+    ref = ''
+    if path and os.path.isfile(path):
+        # a ShowRoom image with the same content: refer to it by name
+        stock = os.path.join(STOCK_DIR, getattr(obj, 'TextureSource', '') or
+                             os.path.basename(path))
+        if os.path.isfile(stock) and _hash(stock) == _hash(path):
+            ref = 'stock:' + os.path.basename(stock)
+        else:
+            ref = ref_for(obj.Document, path)
+    if 'TextureImageRef' not in obj.PropertiesList:
+        obj.addProperty('App::PropertyString', 'TextureImageRef', 'Texture',
+                        'Where the image is (see the ShowRoom textures object)')
+        obj.setEditorMode('TextureImageRef', 2)
+    obj.TextureImageRef = ref
+    obj.removeProperty('TextureImage')
+    return True
