@@ -569,8 +569,21 @@ def _slider_to_shine(percent):
     s = min(max(float(percent), 0.0), 100.0) / 100.0
     return (_SHINE_BASE ** s - 1.0) / (_SHINE_BASE - 1.0)
 
+
+# A low shininess alone does not look matte: the exponent near 0 spreads the highlight
+# over the whole face, which then looks brighter, not duller.  In the panel the slider is
+# a gloss: the highlight also gets weaker towards 0 (SpecularColor), so that left is
+# matte and right is glossy.  FreeCAD's own Shininess property is left as it is.
+GLOSS_SPECULAR = 0.9
+
+
+def _gloss_specular(percent, old):
+    level = GLOSS_SPECULAR * min(max(float(percent), 0.0), 100.0) / 100.0
+    alpha = tuple(old)[3:4] or (1.0,)
+    return (level, level, level) + alpha
+
 SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=100,
-             tip='0 % = wide soft highlight, 100 % = small sharp highlight')
+             tip='0 % = matte, 100 % = glossy (a small bright highlight)')
 
 
 class AppearanceModel(Model):
@@ -827,6 +840,7 @@ class AppearanceModel(Model):
             return hex_color(legacy[0].ShapeColor) if kind == 'color' else 0.0
 
         def put(value):
+            percent = value
             if name == 'Shininess':
                 value = _slider_to_shine(value)
             if views:
@@ -838,6 +852,8 @@ class AppearanceModel(Model):
                             setattr(m, name, rgb(value) + (alpha,))
                         else:
                             setattr(m, name, float(value))
+                            if name == 'Shininess':
+                                m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                     vo.ShapeAppearance = materials
             elif kind == 'color':
                 for vo in legacy:
@@ -894,6 +910,7 @@ class AppearanceModel(Model):
             return hex_color(value) if kind == 'color' else float(value) * scale
 
         def put(value):
+            percent = value
             if name == 'Shininess':
                 value = _slider_to_shine(value) * scale
             for vo, count, index in self._face_materials():
@@ -908,6 +925,8 @@ class AppearanceModel(Model):
                         m.DiffuseColor = rgb(value) + (alpha,)
                     else:
                         setattr(m, name, float(value) / scale)
+                        if name == 'Shininess':
+                            m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                 vo.ShapeAppearance = materials
         return param('Face' + name, label, kind, 'Shape', get, put, **extra)
 
