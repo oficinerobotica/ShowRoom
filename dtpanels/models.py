@@ -554,6 +554,25 @@ VIEW_PROPERTIES = ('DisplayMode', 'ShapeAppearance', 'ShapeColor', 'Transparency
                    'DrawStyle', 'LineColor', 'LineWidth', 'PointColor', 'PointSize')
 
 
+# Shininess: Coin raises the cosine to 128 x shininess. The highlight shrinks very fast on
+# the first values (from all the face to a spot at 0.05), then hardly moves: the slider
+# goes through the exponent on a log scale, so that each step changes it about as much.
+_SHINE_BASE = 128.0
+
+
+def _shine_to_slider(value):
+    value = min(max(float(value), 0.0), 1.0)
+    return 100.0 * math.log(1.0 + (_SHINE_BASE - 1.0) * value) / math.log(_SHINE_BASE)
+
+
+def _slider_to_shine(percent):
+    s = min(max(float(percent), 0.0), 100.0) / 100.0
+    return (_SHINE_BASE ** s - 1.0) / (_SHINE_BASE - 1.0)
+
+SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=100,
+             tip='0 % = wide soft highlight, 100 % = small sharp highlight')
+
+
 class AppearanceModel(Model):
     """Colour, transparency, lines, points and texture of the selected objects."""
     title = 'Appearance'
@@ -802,10 +821,14 @@ class AppearanceModel(Model):
             if views:
                 material = views[0].ShapeAppearance[0]
                 value = getattr(material, name)
+                if name == 'Shininess':
+                    return _shine_to_slider(value)
                 return hex_color(value) if kind == 'color' else float(value)
             return hex_color(legacy[0].ShapeColor) if kind == 'color' else 0.0
 
         def put(value):
+            if name == 'Shininess':
+                value = _slider_to_shine(value)
             if views:
                 for vo in views:
                     materials = list(vo.ShapeAppearance)
@@ -866,9 +889,13 @@ class AppearanceModel(Model):
             materials = vo.ShapeAppearance
             m = materials[index[0]] if index[0] < len(materials) else materials[0]
             value = getattr(m, name)
+            if name == 'Shininess':
+                return _shine_to_slider(value)
             return hex_color(value) if kind == 'color' else float(value) * scale
 
         def put(value):
+            if name == 'Shininess':
+                value = _slider_to_shine(value) * scale
             for vo, count, index in self._face_materials():
                 materials = list(vo.ShapeAppearance)
                 if len(materials) < count:              # one material for all: one per face
@@ -917,9 +944,7 @@ class AppearanceModel(Model):
                        self._face_material_param('Transparency', 'Transparency', 'number',
                                                  min=0, max=100, step=5, unit='%', decimals=0,
                                                  hardMin=0, hardMax=100),
-                       self._face_material_param('Shininess', 'Shininess', 'number', min=0,
-                                                 max=1, step=0.05, hardMin=0, hardMax=1,
-                                                 tip='0 = matte, 1 = small sharp highlights')]
+                       self._face_material_param('Shininess', 'Shininess', 'number', **SHINE)]
             ps.append(param('Texture', 'Texture', 'gallery', 'Texture', self._current,
                             self._set_texture, browseLabel='Your image…',
                             tip='The image for the selected faces; "None" gives them back '
@@ -928,9 +953,7 @@ class AppearanceModel(Model):
         ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
               self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
                            step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100),
-              self._material_param('Shininess', 'Shininess', 'number', min=0, max=1, step=0.05,
-                                   hardMin=0, hardMax=1,
-                                   tip='0 = matte, 1 = small sharp highlights'),
+              self._material_param('Shininess', 'Shininess', 'number', **SHINE),
               self._vparam('DisplayMode', 'Display mode', 'enum', 'Shape'),
               self._vparam('Lighting', 'Lighting', 'enum', 'Shape'),
               self._vparam('DrawStyle', 'Draw style', 'enum', 'Lines and points', collapsed=True),
