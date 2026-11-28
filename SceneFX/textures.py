@@ -31,6 +31,7 @@ flatter by ``TextureReliefStrength`` (percent).  The relief is baked into the
 image (shaded from the top left of the picture): Coin's ``SoBumpMap`` is drawn
 by FreeCAD as a plain image and the shadow shader ignores it.
 """
+import bisect
 import os
 
 import FreeCAD
@@ -324,12 +325,14 @@ def _build():
     style = coin.SoDrawStyle()
     style.style = coin.SoDrawStyle.FILLED
     body.addChild(style)
-    material = coin.SoMaterial()
-    material.diffuseColor = (1, 1, 1)               # the image gives the color
+    # the image gives the colour; shininess and transparency come from the faces'
+    # own material (see _update_material), one value per face when they differ
+    material = _named(coin.SoMaterial(), 'Material')
+    material.diffuseColor = (1, 1, 1)
     material.ambientColor = (0.25, 0.25, 0.25)
     material.specularColor = (0.08, 0.08, 0.08)
     body.addChild(material)
-    binding = coin.SoMaterialBinding()
+    binding = _named(coin.SoMaterialBinding(), 'MaterialBinding')
     binding.value = coin.SoMaterialBinding.OVERALL
     body.addChild(binding)
     body.addChild(_named(coin.SoCoordinate3(), 'Points'))
@@ -429,12 +432,16 @@ def _triangle_index(faces, taken, starts, total):
                 first, last = min(starts[face - 1], total), min(starts[face], total)
                 if last > first:
                     ranges.append((first, last))
-    index = []
+    index, face_of = [], []
     for first, last in ranges:
+        face = max(bisect.bisect_right(starts, first) - 1, 0)
         for t in range(first, last):
+            while face + 1 < len(starts) - 1 and t >= starts[face + 1]:
+                face += 1
             v = 3 * t
             index += (v, v + 1, v + 2, -1)
-    return index
+            face_of.append(face)
+    return index, face_of
 
 
 def _new_layer():
@@ -473,11 +480,13 @@ def _update_layers(root, source, owner, signature):
             info.string = key
             if starts is None:
                 starts = _face_starts(source)
-            index = _triangle_index(faces, taken, starts, total)
+            index, face_of = _triangle_index(faces, taken, starts, total)
             shape = layer.getChild(5)
             shape.coordIndex.setNum(0)
+            shape.materialIndex.setNum(0)
             if index:
                 shape.coordIndex.setValues(0, len(index), index)
+                shape.materialIndex.setValues(0, len(face_of), face_of)
             _load_image(layer.getChild(2), image, relief, strength)
         transform = layer.getChild(1)
         angle *= 0.017453292519943295
@@ -509,6 +518,7 @@ def _update(source, owner):
     if root is None:
         root = _build()
         vp_root.addChild(root)
+        _material_keys.pop((source.Document.Name, source.Name), None)
 
     info = view_utils.find_child(root, NODE_NAME + 'Info')
     signature = _signature(nodes)
@@ -517,6 +527,7 @@ def _update(source, owner):
         info.string = signature
 
     drawn = _update_layers(root, source, owner, signature)
+    _update_material(root, source)
 
     _watch_mode(source, vobj)
     mode = str(getattr(vobj, 'DisplayMode', 'Flat Lines'))
@@ -530,6 +541,61 @@ def _update(source, owner):
     wanted = coin.SO_SWITCH_ALL if show else coin.SO_SWITCH_NONE
     if switch.whichChild.getValue() != wanted:
         switch.whichChild = wanted
+
+
+def _update_material(root, source):
+    """Shininess, highlight colour and transparency of the faces, on the textured copy."""
+    try:
+        materials = list(source.ViewObject.ShapeAppearance)
+    except Exception:
+        materials = []
+    if not materials:
+        return
+    try:
+        count = len(source.Shape.Faces)
+    except Exception:
+        count = 1
+    if len(materials) != count:
+        materials = materials[:1]
+
+    def rgb(c):
+        return tuple(float(x) for x in tuple(c)[:3])
+    specular = [rgb(m.SpecularColor) for m in materials]
+    shininess = [float(m.Shininess) for m in materials]
+    transparency = [min(max(float(m.Transparency), 0.0), 1.0) for m in materials]
+    uniform = len(set(zip(specular, shininess, transparency))) == 1
+    if uniform:
+        specular, shininess, transparency = specular[:1], shininess[:1], transparency[:1]
+    key = repr((specular, shininess, transparency))
+    material = _part(root, 'Material')
+    binding = _part(root, 'MaterialBinding')
+    if material is None or binding is None:
+        return
+    try:
+        owner_key = (source.Document.Name, source.Name)
+    except Exception:
+        return
+    if _material_keys.get(owner_key) == key:
+        return
+    n = len(specular)
+    material.diffuseColor.setValues(0, n, [(1.0, 1.0, 1.0)] * n)
+    material.diffuseColor.setNum(n)
+    material.ambientColor.setValues(0, n, [(0.25, 0.25, 0.25)] * n)
+    material.ambientColor.setNum(n)
+    material.specularColor.setValues(0, n, specular)
+    material.specularColor.setNum(n)
+    material.shininess.setValues(0, n, shininess)
+    material.shininess.setNum(n)
+    material.transparency.setValues(0, n, transparency)
+    material.transparency.setNum(n)
+    wanted = coin.SoMaterialBinding.OVERALL if uniform else \
+        coin.SoMaterialBinding.PER_FACE_INDEXED
+    if binding.value.getValue() != wanted:
+        binding.value = wanted
+    _material_keys[owner_key] = key
+
+
+_material_keys = {}     # (document, object) -> what the copy's material shows
 
 
 _baked_cache = {}       # (image stamp, relief stamp, strength) -> (w, h, components, bytes)
@@ -1050,6 +1116,28 @@ class _AppObserver:
 _mode_sensors = {}          # (document, object) -> SoFieldSensor on the mode switch
 
 
+def _faces_material(vp_root):
+    """FreeCAD's material node of the faces: the last one before the face set."""
+    node_type = coin.SoType.fromName('SoBrepFaceSet')
+    if node_type.isBad():
+        return None
+    search = coin.SoSearchAction()
+    search.setType(node_type)
+    search.setInterest(coin.SoSearchAction.FIRST)
+    search.setSearchingAll(True)
+    search.apply(vp_root)
+    path = search.getPath()
+    if path is None or path.getLength() < 2:
+        return None
+    parent = path.getNodeFromTail(1)
+    found = None
+    for i in range(path.getIndexFromTail(0)):
+        child = parent.getChild(i)
+        if child.isOfType(coin.SoMaterial.getClassTypeId()):
+            found = child
+    return found
+
+
 def _watch_mode(source, vobj):
     key = (source.Document.Name, source.Name)
     try:
@@ -1065,7 +1153,14 @@ def _watch_mode(source, vobj):
         schedule(FreeCAD.listDocuments().get(doc_name))
     sensor = coin.SoFieldSensor(changed, None)
     sensor.attach(switch.whichChild)
-    _mode_sensors[key] = (switch, sensor, changed)
+    # the faces' material (shininess, transparency) is a view property: FreeCAD's
+    # document observer does not see it change, its material node does
+    material_sensor = None
+    material = _faces_material(vobj.RootNode)
+    if material is not None:
+        material_sensor = coin.SoNodeSensor(changed, None)
+        material_sensor.attach(material)
+    _mode_sensors[key] = (switch, sensor, changed, material_sensor)
 
 
 def _forget_mode(source):
@@ -1074,11 +1169,14 @@ def _forget_mode(source):
     except Exception:
         return
     entry = _mode_sensors.pop(key, None)
+    _material_keys.pop(key, None)
     if entry is not None:
-        try:
-            entry[1].detach()
-        except Exception:
-            pass
+        for sensor in (entry[1], entry[3] if len(entry) > 3 else None):
+            try:
+                if sensor is not None:
+                    sensor.detach()
+            except Exception:
+                pass
 
 
 def install():
