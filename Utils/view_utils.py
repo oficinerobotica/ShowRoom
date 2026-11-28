@@ -267,51 +267,148 @@ def _shows_faces(obj, vo):
         return True
 
 
-def _see_through(obj, depth=0):
-    """``obj`` is shown transparent, or holds something visible that is (a Body
-    whose tip, a Part with a glass pane...)."""
+def _see_through(obj):
+    """``obj`` itself is shown transparent (its own faces, not those of what it holds)."""
     try:
         vo = obj.ViewObject
-        if vo is None or not vo.Visibility:
-            return False
-        if getattr(vo, 'Transparency', 0) > 0 and _shows_faces(obj, vo):
-            return True
+        return bool(vo is not None and vo.Visibility and getattr(vo, 'Transparency', 0) > 0
+                    and _shows_faces(obj, vo))
     except Exception:
         return False
-    if depth < 8:
-        for child in getattr(obj, 'Group', None) or []:
-            if _see_through(child, depth + 1):
-                return True
-    return False
 
 
-def transparent_roots(doc):
-    """Addresses of the root nodes of the objects of ``doc`` that are see-through."""
-    roots = set()
-    try:
-        objects = doc.Objects if doc is not None else []
-    except ReferenceError:
-        return roots
-    for obj in objects:
-        if _see_through(obj):
-            try:
-                roots.add(node_address(obj.ViewObject.RootNode))
-            except Exception:
-                pass
-    return roots
+def transparent_switches():
+    """Addresses of the display-mode switches of the see-through objects, in every
+    document: a link shows the switch of the object it links to (often in another
+    file), so this finds a transparent part wherever it is drawn."""
+    switches = set()
+    for doc in list(FreeCAD.listDocuments().values()):
+        try:
+            objects = doc.Objects
+        except ReferenceError:
+            continue
+        for obj in objects:
+            if _see_through(obj):
+                try:
+                    switches.add(node_address(obj.ViewObject.SwitchNode))
+                except Exception:
+                    pass
+    return switches
+
+
+def _paths_to(root, wrapper):
+    search = coin.SoSearchAction()
+    search.setNode(wrapper)
+    search.setInterest(coin.SoSearchAction.ALL)
+    search.setSearchingAll(True)
+    search.apply(root)
+    paths = search.getPaths()
+    return [paths[i] for i in range(paths.getLength())]
+
+
+def without(root, switches):
+    """``root``, or a copy of the groups above the nodes ``switches`` (addresses) with
+    those nodes left out: the rest of the scene is shared, not copied.  Used to take a
+    transparent part out of a pass without taking out the Part / assembly holding it.
+    Returns None when nothing is left."""
+    if not switches:
+        return root
+    # nothing changed under root since last time (Coin gives a group a new id when
+    # anything below it changes): no need to search again
+    quick = (root.getNodeId(), frozenset(switches))
+    known = _seen.get(node_address(root))
+    if known is not None and known[0] == quick:
+        return known[1]
+    result = _without(root, switches)
+    _seen[node_address(root)] = (quick, result)
+    return result
+
+
+def _without(root, switches):
+    found = {}                          # address -> wrapper of the switches under root
+    search = coin.SoSearchAction()
+    search.setType(coin.SoSwitch.getClassTypeId())
+    search.setInterest(coin.SoSearchAction.ALL)
+    search.setSearchingAll(True)
+    search.apply(root)
+    paths = search.getPaths()
+    for i in range(paths.getLength()):
+        tail = paths[i].getTail()
+        if node_address(tail) in switches:
+            found[node_address(tail)] = tail
+    if not found:
+        return root
+    above = set()                       # the groups to copy: everything above a switch
+    for address, wrapper in found.items():
+        for path in _paths_to(root, wrapper):
+            for j in range(path.getLength() - 1):
+                above.add(node_address(path.getNode(j)))
+    if node_address(root) in found:
+        return None
+    # the copy is polled several times a second (view_rig._watch): give back the same
+    # one while the groups it copies hold the same children, so that nothing redraws
+    key = [node_address(root), tuple(sorted(found))]
+
+    def describe(node):
+        if node_address(node) not in above:
+            return
+        children = [node.getChild(i) for i in range(node.getNumChildren())]
+        which = node.whichChild.getValue() \
+            if node.isOfType(coin.SoSwitch.getClassTypeId()) else None
+        key.append((node_address(node), which, tuple(node_address(c) for c in children)))
+        for child in children:
+            describe(child)
+    describe(root)
+    key = tuple(key)
+    cached = _copies.get(key[0])
+    if cached is not None and cached[0] == key:
+        return cached[1]
+
+    def copy(node):
+        address = node_address(node)
+        if address in found:
+            return None
+        if address not in above:
+            return node                 # shared as it is
+        if node.isOfType(coin.SoSwitch.getClassTypeId()):
+            group = coin.SoGroup()      # keep what the switch shows now
+            which = node.whichChild.getValue()
+            if which == coin.SO_SWITCH_ALL:
+                children = range(node.getNumChildren())
+            elif 0 <= which < node.getNumChildren():
+                children = [which]
+            else:
+                children = []
+        else:
+            group = coin.SoSeparator() if node.isOfType(coin.SoSeparator.getClassTypeId()) \
+                else coin.SoGroup()
+            children = range(node.getNumChildren())
+        for i in children:
+            child = copy(node.getChild(i))
+            if child is not None:
+                group.addChild(child)
+        return group
+    result = copy(root)
+    _copies[key[0]] = (key, result)
+    return result
+
+
+_copies = {}        # root address -> (what the copy was made from, the copy)
+_seen = {}          # root address -> ((node id, switches), what without() gave)
 
 
 def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=False):
     """The view provider roots under the selection root: what the model is made of.
 
     ``skip`` lists the kinds of helpers of this workbench to leave out;
-    ``skip_transparent`` leaves out the objects shown see-through.
+    ``skip_transparent`` leaves out the objects shown see-through, and only them: a
+    Part or an assembly holding one keeps its other parts (see ``without``).
     """
     parts = SceneParts(view)
     if parts.selection is None:
         return []
     helpers = helper_roots(doc)
-    clear = transparent_roots(doc) if skip_transparent else set()
+    clear = transparent_switches() if skip_transparent else set()
     nodes = []
 
     def collect(group):
@@ -324,8 +421,12 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
             if name in NON_GEOMETRY_NAMES or type_name(child) in NON_GEOMETRY_TYPES:
                 continue
             address = node_address(child)
-            if helpers.get(address) in skip or address in clear:
+            if helpers.get(address) in skip:
                 continue
+            if clear:
+                child = without(child, clear)
+                if child is None:
+                    continue
             nodes.append(child)
 
     collect(parts.selection)
