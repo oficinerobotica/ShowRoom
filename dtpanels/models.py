@@ -612,6 +612,17 @@ class AppearanceModel(Model):
         if self.mode == 'faces':
             self._take_selection()
             self._show_outline()
+        # a selected body is drawn as a bounding box: its colours and images stay visible
+        self.selection_styles = []
+        from SceneFX import textures
+        for o in owners:
+            for v in (o.ViewObject, getattr(textures._source(o), 'ViewObject', None)):
+                try:
+                    if v is not None and str(v.SelectionStyle) != 'BoundBox':
+                        self.selection_styles.append((v, str(v.SelectionStyle)))
+                        v.SelectionStyle = 'BoundBox'
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------- faces
     def _face_of(self, obj, sub):
@@ -633,30 +644,38 @@ class AppearanceModel(Model):
 
     def _read_selection(self):
         """Add the faces now selected in FreeCAD (never takes any away)."""
+        added = [f for f in self._selected_faces() if f not in self.faces]
+        self.faces += added
+        return bool(added)
+
+    def _selected_faces(self):
+        """Our faces now in FreeCAD's selection (resolved to the feature that shows them:
+        the arguments of the selection observer name the top object inside an assembly)."""
         import FreeCADGui
-        added = False
+        out = []
         for item in FreeCADGui.Selection.getSelectionEx(self.doc.Name):
             for sub in item.SubElementNames:
                 face = self._face_of(item.Object, sub)
-                if face is not None and face not in self.faces:
-                    self.faces.append(face)
-                    added = True
-        return added
+                if face is not None and face not in out:
+                    out.append(face)
+        return out
 
-    def _pick(self, obj, sub):
-        """A face clicked in the 3D view: added, or taken away with Ctrl. True if ours."""
-        face = self._face_of(obj, sub)
-        if face is None:
-            return False
+    def _pick(self):
+        """Faces clicked in the 3D view: added, or taken away with Ctrl."""
+        if self.mode != 'faces' or not self.alive():
+            return
+        picked = self._selected_faces()
+        if not picked:
+            return
         from PySide import QtCore, QtWidgets
         ctrl = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ControlModifier)
-        if ctrl and face in self.faces:
-            self.faces.remove(face)
-        elif face not in self.faces:
-            self.faces.append(face)
+        for face in picked:
+            if ctrl and face in self.faces:
+                self.faces.remove(face)
+            elif face not in self.faces:
+                self.faces.append(face)
         self._take_selection()
         self._faces_changed()
-        return True
 
     def _take_selection(self):
         """Empty FreeCAD's selection once it has finished selecting what was clicked."""
@@ -1124,6 +1143,11 @@ class AppearanceModel(Model):
             textures.hide_outlines(self.doc)
         except Exception:
             pass
+        for v, style in self.selection_styles:
+            try:
+                v.SelectionStyle = style
+            except Exception:
+                pass
         if self.mode == 'faces':
             self._select_in_freecad()                   # the faces are FreeCAD's again
         if accepted:
@@ -1153,18 +1177,28 @@ class _FacePicker:
     """While the Appearance panel is open, in Faces mode: a face clicked is added to the
     panel's faces, Ctrl+click takes it away; FreeCAD's own selection is then emptied."""
 
-    def __init__(self, model):
-        self.model = model
-
     def _ours(self, doc):
         m = self.model
         return m.mode == 'faces' and not m._clearing and doc == m.doc.Name
 
+    def __init__(self, model):
+        self.model = model
+        self._pending = False
+
     def addSelection(self, doc, obj, sub, pos):
-        if not self._ours(doc):
+        if not self._ours(doc) or self._pending:
             return
-        m = self.model
-        m._pick(m.doc.getObject(obj) if obj else None, sub)
+        # read the selection once FreeCAD has finished it (Ctrl+click, preselection...)
+        from PySide import QtCore
+        self._pending = True
+
+        def pick():
+            self._pending = False
+            try:
+                self.model._pick()
+            except Exception as error:
+                App.Console.PrintLog('ShowRoom: face pick skipped: %s\n' % error)
+        QtCore.QTimer.singleShot(0, pick)
 
     def setSelection(self, doc):
         # a whole selection given at once (from the tree, a script): take its faces
