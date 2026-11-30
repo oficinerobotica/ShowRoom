@@ -96,7 +96,8 @@ class _ViewState:
     def apply(self):
         """Put the effect nodes in the state ``paused`` and ``mode`` call for."""
         ao_on = not (self.paused and self.mode in (MODE_NO_AO, MODE_NONE))
-        shadows_on = not (self.paused and self.mode == MODE_NONE) and not _editing
+        shadows_on = not (self.paused and self.mode == MODE_NONE) and not _editing \
+            and not _moving
         if self.ao_switch is not None:
             wanted = coin.SO_SWITCH_ALL if ao_on else coin.SO_SWITCH_NONE
             if self.ao_switch.whichChild.getValue() != wanted:
@@ -172,6 +173,35 @@ def editing(on):
     pass crashes on the nodes edit modes add and remove in the scene."""
     global _editing
     _editing = bool(on)
+    for state in _states.values():
+        state.apply()
+
+
+_moving = False         # parts of an assembly are being dragged
+_move_timer = None
+
+
+def parts_moving():
+    """Parts of an assembly being edited moved: shadows off until they stop for a
+    moment.  Coin's shadow pass crashes while the Assembly workbench drags a part
+    (FreeCAD 1.1); only the ``isActive`` flag changes, so they come back at once."""
+    global _moving, _move_timer
+    if _move_timer is None:
+        import FreeCADGui
+        from PySide import QtCore
+        _move_timer = QtCore.QTimer(FreeCADGui.getMainWindow())
+        _move_timer.setSingleShot(True)
+        _move_timer.timeout.connect(_parts_stopped)
+    _move_timer.start(DEFAULT_DELAY_MS)
+    if not _moving:
+        _moving = True
+        for state in _states.values():
+            state.apply()
+
+
+def _parts_stopped():
+    global _moving
+    _moving = False
     for state in _states.values():
         state.apply()
 
