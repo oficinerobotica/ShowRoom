@@ -451,11 +451,14 @@ def _fit_uv(source, root, ranges):
     tiles), scaled to the face.  Curved faces use the surface's own directions,
     so that a picture goes round a cylinder like a label.  The list covers all
     the triangles (other faces get 0, 0), as the layer's faces index it."""
-    # pivy's getValues() takes only the first index: read each list once and slice it
-    box = [tuple(p.getValue()) for p in _part(root, 'UV').point.getValues(0)]
+    # the same triangles as the textured copy, worked out again in Python: pivy
+    # cannot read a texture coordinate list (SoMFVec2f) back from Coin
+    nodes = _face_nodes(source.ViewObject.RootNode)
+    if nodes is None:
+        return []
+    points, _normals, box, _count = _triangles(*nodes)
     total = len(box)
     uv = [(0.0, 0.0)] * total
-    points = None
     shape = None
     try:
         shape = source.Shape.copy()
@@ -474,8 +477,6 @@ def _fit_uv(source, root, ranges):
             except Exception:
                 part = None
         if part is not None and not _planar(part):
-            if points is None:
-                points = [p.getValue() for p in _part(root, 'Points').point.getValues(0)]
             values = _surface_uv(part, points[lo:hi])
         if values is None:
             values = box[lo:hi]
