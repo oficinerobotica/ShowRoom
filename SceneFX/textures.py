@@ -746,8 +746,11 @@ def _show_faces(obj, suffix, subnames, color):
     """Highlight the faces ``subnames`` ('Face3', ...; '' = all) of ``obj``; None clears."""
     try:
         root = view_utils.find_child(obj.ViewObject.RootNode, NODE_NAME)
-        if str(getattr(obj.ViewObject, 'SelectionStyle', '')) == 'BoundBox':
+        if suffix == 'Selected' and \
+                str(getattr(obj.ViewObject, 'SelectionStyle', '')) == 'BoundBox':
             subnames = None         # FreeCAD draws a box, not the faces: so do we
+            # (the hovered face is still shown: the Appearance panel sets BoundBox
+            # while it is open, and the face under the mouse must stay visible)
     except Exception:
         return
     if root is None:
