@@ -451,8 +451,9 @@ def _fit_uv(source, root, ranges):
     tiles), scaled to the face.  Curved faces use the surface's own directions,
     so that a picture goes round a cylinder like a label.  The list covers all
     the triangles (other faces get 0, 0), as the layer's faces index it."""
-    box = _part(root, 'UV').point
-    total = box.getNum()
+    # pivy's getValues() takes only the first index: read each list once and slice it
+    box = [tuple(p.getValue()) for p in _part(root, 'UV').point.getValues(0)]
+    total = len(box)
     uv = [(0.0, 0.0)] * total
     points = None
     shape = None
@@ -474,10 +475,10 @@ def _fit_uv(source, root, ranges):
                 part = None
         if part is not None and not _planar(part):
             if points is None:
-                points = _part(root, 'Points').point
-            values = _surface_uv(part, [p.getValue() for p in points.getValues(lo, hi - lo)])
+                points = [p.getValue() for p in _part(root, 'Points').point.getValues(0)]
+            values = _surface_uv(part, points[lo:hi])
         if values is None:
-            values = [tuple(p.getValue()) for p in box.getValues(lo, hi - lo)]
+            values = box[lo:hi]
         us, vs = [u for u, _v in values], [v for _u, v in values]
         u0, v0 = min(us), min(vs)
         du, dv = (max(us) - u0) or 1.0, (max(vs) - v0) or 1.0
