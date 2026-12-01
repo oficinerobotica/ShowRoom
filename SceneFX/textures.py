@@ -416,7 +416,7 @@ def _layers(source, owner):
     return out, taken
 
 
-def _face_ranges(faces, taken, starts, total):
+def _layer_ranges(faces, taken, starts, total):
     """[(face number, first triangle, end)] of ``faces`` (() = all, None = all but ``taken``);
     face number 0 when the faces are not known one by one."""
     if faces == () or (faces is None and not taken) or len(starts) < 2:
@@ -435,7 +435,7 @@ def _face_ranges(faces, taken, starts, total):
 
 
 def _triangle_index(ranges):
-    """coordIndex of the triangles of ``ranges`` (see ``_face_ranges``)."""
+    """coordIndex of the triangles of ``ranges`` (see ``_layer_ranges``)."""
     index = []
     for _face, first, last in ranges:
         for t in range(first, last):
@@ -567,7 +567,7 @@ def _update_layers(root, source, owner, signature):
             info.string = key
             if starts is None:
                 starts = _face_starts(source)
-            ranges = _face_ranges(faces, taken, starts, total)
+            ranges = _layer_ranges(faces, taken, starts, total)
             index = _triangle_index(ranges)
             shape = layer.getChild(6)
             shape.coordIndex.setNum(0)
