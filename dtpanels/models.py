@@ -782,7 +782,7 @@ class AppearanceModel(Model):
         if self.mode == 'faces':
             first = self._first_face()
             return ('faces', bool(self.faces), bool(first and first['image']),
-                    bool(first and first['relief']))
+                    bool(first and first['relief']), bool(first and first.get('fit')))
         textured = self._textured()
         return ('object', bool(textured), any(textures.relief_of(o) for o in textured))
 
@@ -973,13 +973,18 @@ class AppearanceModel(Model):
         def put(name):
             return lambda value: self._set_faces(**{name: float(value)})
         scale = max(first['scale'], 1.0)
-        rows = [param('TextureScale', 'Size of one tile', 'number', 'Texture',
-                      lambda: self._first_face()['scale'], put('scale'), min=1,
-                      max=max(200, nice(scale * 3)), step=1, unit='mm', decimals=1,
-                      hardMin=0.01),
-                param('TextureRotation', 'Rotation', 'number', 'Texture',
-                      lambda: self._first_face()['rotation'], put('rotation'), min=0, max=360,
-                      step=5, unit='°', decimals=0)]
+        rows = [param('TextureFit', 'Stretch over the face', 'bool', 'Texture',
+                      lambda: bool(self._first_face().get('fit')),
+                      lambda value: self._set_faces(fit=bool(value)),
+                      tip='One image over the whole face, not repeated: a label, a photo')]
+        if not first.get('fit'):
+            rows.append(param('TextureScale', 'Size of one tile', 'number', 'Texture',
+                              lambda: self._first_face()['scale'], put('scale'), min=1,
+                              max=max(200, nice(scale * 3)), step=1, unit='mm', decimals=1,
+                              hardMin=0.01))
+        rows.append(param('TextureRotation', 'Rotation', 'number', 'Texture',
+                          lambda: self._first_face()['rotation'], put('rotation'), min=0,
+                          max=360, step=5, unit='°', decimals=0))
         if first['relief']:
             rows.append(param('TextureReliefStrength', 'Relief', 'number', 'Texture',
                               lambda: self._first_face()['strength'], put('strength'), min=0,

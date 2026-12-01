@@ -8,7 +8,8 @@ see ``texture_store``), ``TextureScale`` (size of one repetition) and
 projection*: every triangle is textured from the axis it faces most, in real
 millimetres.  No unwrapping is needed and nothing stretches, which suits
 materials -- wood, brushed metal, concrete; on round shapes a seam shows where
-the projection changes side.
+the projection changes side.  A group of faces can instead stretch one image
+over each of its faces, not repeated (a label, a photo: see ``texture_faces``).
 
 How it is drawn
 ---------------
@@ -390,7 +391,7 @@ def _face_starts(source):
 
 
 def _layers(source, owner):
-    """What to draw: list of (faces, image, relief, strength, scale, rotation).
+    """What to draw: list of (faces, image, relief, strength, scale, rotation, fit).
 
     ``faces`` is None for "every face not in a group"."""
     from SceneFX import texture_faces
@@ -401,7 +402,8 @@ def _layers(source, owner):
         taken.update(faces)
         if faces:
             out.append((tuple(faces), g['image'], g['relief'],
-                        g['strength'] if g['relief'] else 0.0, g['scale'], g['rotation']))
+                        g['strength'] if g['relief'] else 0.0, g['scale'], g['rotation'],
+                        g['fit']))
     image = image_of(owner)
     if image:
         relief = relief_of(owner)
@@ -410,31 +412,119 @@ def _layers(source, owner):
         out.insert(0, (None if taken else (), image, relief,
                        relief_strength(owner) if relief else 0.0,
                        max(float(getattr(scale, 'Value', scale)), 1e-6),
-                       float(getattr(angle, 'Value', angle))))
+                       float(getattr(angle, 'Value', angle)), False))
     return out, taken
 
 
-def _triangle_index(faces, taken, starts, total):
-    """coordIndex of the triangles of ``faces`` (() = all, None = all but ``taken``)."""
+def _face_ranges(faces, taken, starts, total):
+    """[(face number, first triangle, end)] of ``faces`` (() = all, None = all but ``taken``);
+    face number 0 when the faces are not known one by one."""
     if faces == () or (faces is None and not taken) or len(starts) < 2:
-        ranges = [(0, total)] if faces is None or faces == () else []
-    else:
-        wanted = range(1, len(starts)) if faces is None else \
-            [int(f[4:]) for f in faces if f[4:].isdigit()]
-        ranges = []
-        for face in wanted:
-            if faces is None and ('Face%d' % face) in taken:
-                continue
-            if 1 <= face < len(starts):
-                first, last = min(starts[face - 1], total), min(starts[face], total)
-                if last > first:
-                    ranges.append((first, last))
+        return [(0, 0, total)] if faces is None or faces == () else []
+    wanted = range(1, len(starts)) if faces is None else \
+        [int(f[4:]) for f in faces if f[4:].isdigit()]
+    ranges = []
+    for face in wanted:
+        if faces is None and ('Face%d' % face) in taken:
+            continue
+        if 1 <= face < len(starts):
+            first, last = min(starts[face - 1], total), min(starts[face], total)
+            if last > first:
+                ranges.append((face, first, last))
+    return ranges
+
+
+def _triangle_index(ranges):
+    """coordIndex of the triangles of ``ranges`` (see ``_face_ranges``)."""
     index = []
-    for first, last in ranges:
+    for _face, first, last in ranges:
         for t in range(first, last):
             v = 3 * t
             index += (v, v + 1, v + 2, -1)
     return index
+
+
+def _fit_uv(source, root, ranges):
+    """Texture coordinates (0..1) that stretch the image once over each face of ``ranges``.
+
+    Flat faces keep the box projection (the image stands the same way as the
+    tiles), scaled to the face.  Curved faces use the surface's own directions,
+    so that a picture goes round a cylinder like a label.  The list covers all
+    the triangles (other faces get 0, 0), as the layer's faces index it."""
+    box = _part(root, 'UV').point
+    total = box.getNum()
+    uv = [(0.0, 0.0)] * total
+    points = None
+    shape = None
+    try:
+        shape = source.Shape.copy()
+        shape.Placement = FreeCAD.Placement()   # the view draws the shape in its own axes
+    except Exception:
+        shape = None
+    for face, first, last in ranges:
+        lo, hi = 3 * first, min(3 * last, total)
+        if hi <= lo:
+            continue
+        values = None
+        part = None
+        if shape is not None and face >= 1:
+            try:
+                part = shape.Faces[face - 1]
+            except Exception:
+                part = None
+        if part is not None and not _planar(part):
+            if points is None:
+                points = _part(root, 'Points').point
+            values = _surface_uv(part, [p.getValue() for p in points.getValues(lo, hi - lo)])
+        if values is None:
+            values = [tuple(p.getValue()) for p in box.getValues(lo, hi - lo)]
+        us, vs = [u for u, _v in values], [v for _u, v in values]
+        u0, v0 = min(us), min(vs)
+        du, dv = (max(us) - u0) or 1.0, (max(vs) - v0) or 1.0
+        uv[lo:hi] = [((u - u0) / du, (v - v0) / dv) for u, v in values]
+    return uv
+
+
+def _planar(face):
+    try:
+        if face.Surface.TypeId == 'Part::GeomPlane':
+            return True
+        return bool(face.Surface.isPlanar())
+    except Exception:
+        return True
+
+
+def _surface_uv(face, points):
+    """(u, v) of ``points`` on the surface of ``face``, None if the surface cannot tell."""
+    try:
+        surface = face.Surface
+        values = [surface.parameter(FreeCAD.Vector(*p)) for p in points]
+        values = [(float(u), float(v)) for u, v in values]
+        periods = []
+        for periodic, period in ((surface.isUPeriodic, surface.UPeriod),
+                                 (surface.isVPeriodic, surface.VPeriod)):
+            periods.append(period() if periodic() else 0.0)
+    except Exception:
+        return None
+    # a point on the seam of a closed surface may come back at either end: keep the
+    # three corners of each triangle on the same side of the seam
+    for axis, period in enumerate(periods):
+        if period <= 0:
+            continue
+        for t in range(0, len(values) - 2, 3):
+            tri = values[t:t + 3]
+            coord = [c[axis] for c in tri]
+            if max(coord) - min(coord) > period / 2:
+                fixed = []
+                for c in tri:
+                    c = list(c)
+                    if c[axis] < min(coord) + period / 2:
+                        c[axis] += period
+                    fixed.append(tuple(c))
+                values[t:t + 3] = fixed
+    if face.Orientation == 'Reversed':       # seen from outside the picture is not mirrored
+        values = [(-u, v) for u, v in values]
+    return values
 
 
 def _new_layer():
@@ -444,13 +534,17 @@ def _new_layer():
     texture = coin.SoTexture2()                         # 2
     texture.model = coin.SoTexture2.MODULATE
     layer.addChild(texture)
+    fit = coin.SoSwitch()                               # 3: own coordinates when stretched
+    fit.addChild(coin.SoTextureCoordinate2())
+    fit.whichChild = coin.SO_SWITCH_NONE
+    layer.addChild(fit)
     normals = coin.SoNormalBinding()
     normals.value = coin.SoNormalBinding.PER_VERTEX_INDEXED
     layer.addChild(normals)
     uv = coin.SoTextureCoordinateBinding()
     uv.value = coin.SoTextureCoordinateBinding.PER_VERTEX_INDEXED
     layer.addChild(uv)
-    layer.addChild(coin.SoIndexedFaceSet())             # 5
+    layer.addChild(coin.SoIndexedFaceSet())             # 6
     return layer
 
 
@@ -459,9 +553,9 @@ def _update_layers(root, source, owner, signature):
     layers, taken = _layers(source, owner)
     group = _part(root, 'Layers')
     starts, total = None, _triangle_count(root)
-    for i, (faces, image, relief, strength, scale, angle) in enumerate(layers):
+    for i, (faces, image, relief, strength, scale, angle, fit) in enumerate(layers):
         # FreeCAD keeps a new image under the name of the old copy: compare the files too
-        key = repr((signature, faces, sorted(taken) if faces is None else None,
+        key = repr((signature, faces, sorted(taken) if faces is None else None, fit,
                     _stamp(image), _stamp(relief) if relief else None, round(strength, 1)))
         if i < group.getNumChildren():
             layer = group.getChild(i)
@@ -473,14 +567,33 @@ def _update_layers(root, source, owner, signature):
             info.string = key
             if starts is None:
                 starts = _face_starts(source)
-            index = _triangle_index(faces, taken, starts, total)
-            shape = layer.getChild(5)
+            ranges = _face_ranges(faces, taken, starts, total)
+            index = _triangle_index(ranges)
+            shape = layer.getChild(6)
             shape.coordIndex.setNum(0)
             if index:
                 shape.coordIndex.setValues(0, len(index), index)
-            _load_image(layer.getChild(2), image, relief, strength)
+            switch, own = layer.getChild(3), layer.getChild(3).getChild(0)
+            own.point.setNum(0)
+            if fit:
+                uv = _fit_uv(source, root, ranges)
+                if uv:
+                    own.point.setValues(0, len(uv), uv)
+            switch.whichChild = coin.SO_SWITCH_ALL if fit else coin.SO_SWITCH_NONE
+            texture = layer.getChild(2)
+            # stretched: the image is not repeated past the edges of the face
+            wrap = coin.SoTexture2.CLAMP if fit else coin.SoTexture2.REPEAT
+            texture.wrapS = wrap
+            texture.wrapT = wrap
+            _load_image(texture, image, relief, strength)
         transform = layer.getChild(1)
         angle *= 0.017453292519943295
+        if fit:
+            scale = 1.0                         # 0..1 already covers the face
+        center = (0.5, 0.5) if fit else (0.0, 0.0)
+        now = transform.center.getValue()
+        if abs(now[0] - center[0]) > 1e-12 or abs(now[1] - center[1]) > 1e-12:
+            transform.center = center
         if abs(transform.scaleFactor.getValue()[0] - 1.0 / scale) > 1e-12:
             transform.scaleFactor = (1.0 / scale, 1.0 / scale)
         if abs(transform.rotation.getValue() - angle) > 1e-9:

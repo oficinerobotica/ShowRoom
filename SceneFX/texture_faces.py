@@ -15,6 +15,8 @@ faces" group of the object:
     TextureFacesSource<k>           name of the image it came from (hidden)
     TextureFacesScale<k>            size of one repetition
     TextureFacesRotation<k>         rotation of the image
+    TextureFacesFit<k>              True: one image stretched over each face,
+                                    not repeated (a label, a photo)
     TextureFacesReliefRef<k>        where the relief map is (optional)
     TextureFacesReliefSource<k>     its name, '' for no relief (hidden)
     TextureFacesReliefStrength<k>   relief strength in percent
@@ -30,7 +32,7 @@ import FreeCAD
 PREFIX = 'TextureFaces'
 GROUP = 'Texture faces'
 _KEY_RE = re.compile(r'^' + PREFIX + r'(\d+)$')
-FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'ReliefRef', 'ReliefSource',
+FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'Fit', 'ReliefRef', 'ReliefSource',
           'ReliefStrength', 'Names')
 _UNSET = object()
 
@@ -68,7 +70,7 @@ def _all_keys(obj):
 
 def groups(obj):
     """The face groups of ``obj``: list of dicts (k, faces, image, source, scale, rotation,
-    relief, relief_source, strength); groups without an image file are left out."""
+    fit, relief, relief_source, strength); groups without an image file are left out."""
     from SceneFX import texture_store
     out = []
     try:
@@ -92,6 +94,7 @@ def groups(obj):
                         source=get('Source', '') or os.path.basename(image),
                         scale=max(_num(get('Scale', 50.0)), 1e-6),
                         rotation=_num(get('Rotation', 0.0)),
+                        fit=bool(get('Fit', False)),
                         relief=relief, relief_source=relief_source,
                         strength=max(0.0, float(get('ReliefStrength', 100.0)))))
     out.sort(key=lambda g: g['k'])
@@ -106,7 +109,8 @@ def group_of(obj, face):
 
 
 def _settings_key(s):
-    return (s['source'], round(s['scale'], 6), round(s['rotation'], 6), s['relief_source'],
+    return (s['source'], round(s['scale'], 6), round(s['rotation'], 6), bool(s.get('fit')),
+            s['relief_source'],
             round(s['strength'], 3))
 
 
@@ -155,6 +159,13 @@ def _write(obj, k, faces, s):
         setattr(obj, p('Scale'), s['scale'])
     if abs(_num(getattr(obj, p('Rotation'))) - s['rotation']) > 1e-9:
         setattr(obj, p('Rotation'), s['rotation'])
+    if s.get('fit'):
+        _add(obj, 'App::PropertyBool', p('Fit'),
+             'One image stretched over each face instead of repeated tiles')
+        if not getattr(obj, p('Fit')):
+            setattr(obj, p('Fit'), True)
+    elif p('Fit') in obj.PropertiesList:
+        obj.removeProperty(p('Fit'))
     if s['relief_source']:
         _add(obj, 'App::PropertyString', p('ReliefRef'), 'Where the relief map is',
              hidden=True)
@@ -189,7 +200,7 @@ def _defaults(obj):
     relief = textures.relief_of(obj)
     return dict(image=image, source=getattr(obj, 'TextureSource', '') or os.path.basename(image),
                 scale=max(_num(scale), 1e-6), rotation=_num(getattr(obj, 'TextureRotation', 0.0)),
-                relief=relief,
+                fit=False, relief=relief,
                 relief_source=os.path.basename(relief) if relief else '',
                 strength=textures.relief_strength(obj) if relief else 100.0)
 
@@ -201,7 +212,7 @@ def settings_of(obj, face):
 
 
 def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=_UNSET,
-              relief=_UNSET):
+              relief=_UNSET, fit=_UNSET):
     """Change what ``faces`` ('Face3', ...) of ``obj`` show.
 
     ``image``: a picture path, or '' to give the faces back to the object's texture.
@@ -231,6 +242,8 @@ def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=
                 s['scale'] = max(float(scale), 1e-6)
             if rotation is not _UNSET:
                 s['rotation'] = float(rotation)
+            if fit is not _UNSET:
+                s['fit'] = bool(fit)
             if strength is not _UNSET:
                 s['strength'] = max(0.0, float(strength))
             if relief is not _UNSET:
