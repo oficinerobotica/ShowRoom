@@ -13,6 +13,7 @@ shadows), lights outside of it still light the scene but cast none.
 from pivy import coin
 
 from Utils import view_utils
+from SceneFX import ambient_occlusion as fx
 
 GROUP_NAME = 'DisplayToolsShadows'
 LIGHTS_NAME = 'DisplayToolsShadowLights'
@@ -54,12 +55,19 @@ def caster_scene(mirror):
     the view's own render action, which crashes FreeCAD for the same reason
     explained in ambient_occlusion.py.  The maps are drawn from the view
     providers' roots instead (``mirror``), with transparency off.
+
+    Lines cast no shadow: a wire-only object (a sun path diagram, a sketch, a
+    construction line, an edge drawn over a face) would otherwise throw its
+    whole web of lines on the model and on the floor.  The same all-zero line
+    pattern the ambient occlusion and the shadow catcher use keeps them out of
+    the shadow maps; faces are unaffected.
     """
     scene = coin.SoSeparator()
     transparency = coin.SoTransparencyType()
     transparency.value = coin.SoTransparencyType.NONE
     transparency.setOverride(True)
     scene.addChild(transparency)
+    scene.addChild(fx._hide_lines())
     scene.addChild(mirror)
     return scene
 
