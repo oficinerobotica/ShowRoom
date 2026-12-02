@@ -169,14 +169,37 @@ def isSceneFolder(obj):
     return getattr(getattr(obj, 'Proxy', None), 'type', None) == SCENE_TYPE
 
 
+_folder_names = {}      # document name -> name of its scene configuration
+
+
 def getSceneFolder(doc=None, create=False):
-    """The scene configuration of ``doc`` (there is one per document)."""
+    """The scene configuration of ``doc`` (there is one per document).
+
+    Called for every Placement or Shape change (the effects follow the model):
+    while the parts of an assembly are dragged that is many times per step, so
+    the folder found last is tried first, and only the document groups made in
+    Python (what a scene folder is) are looked through, not every object."""
     doc = doc or FreeCAD.ActiveDocument
     if doc is None:
         return None
-    for obj in doc.Objects:
-        if isSceneFolder(obj):
-            return obj
+    try:
+        key = doc.Name
+        name = _folder_names.get(key)
+        if name is not None:
+            obj = doc.getObject(name)
+            if obj is not None and isSceneFolder(obj):
+                return obj
+        try:
+            candidates = doc.findObjects('App::DocumentObjectGroupPython')
+        except Exception:
+            candidates = doc.Objects
+        for obj in candidates:
+            if isSceneFolder(obj):
+                _folder_names[key] = obj.Name
+                return obj
+        _folder_names.pop(key, None)
+    except ReferenceError:
+        return None             # document closed in the meantime
     return createSceneFolder(doc) if create else None
 
 

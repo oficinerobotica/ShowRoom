@@ -52,14 +52,44 @@ def feature_panel():
         return False
 
 
+_task_views = []        # FreeCAD's task view widgets, found once
+
+
+def _panel_widgets():
+    """The widgets inside FreeCAD's task views, where the task panels live.
+    Looking through the whole main window (thousands of widgets) every 400 ms
+    while any task panel is open, an assembly in edit for one, made the view
+    stutter.  If no task view can be found, the whole main window as before."""
+    import FreeCADGui
+    from PySide import QtWidgets
+    try:
+        import shiboken6 as shiboken
+    except ImportError:
+        try:
+            import shiboken2 as shiboken
+        except ImportError:
+            shiboken = None
+    alive = [w for w in _task_views if shiboken is None or shiboken.isValid(w)]
+    if not alive:
+        everything = FreeCADGui.getMainWindow().findChildren(QtWidgets.QWidget)
+        alive = [w for w in everything
+                 if w.metaObject().className() == 'Gui::TaskView::TaskView']
+        _task_views[:] = alive
+        if not alive:
+            return everything
+    widgets = []
+    for view in alive:
+        widgets += view.findChildren(QtWidgets.QWidget)
+    return widgets
+
+
 def pick_panel():
     """"Create sketch"'s plane choice or an attachment panel is on screen."""
     import FreeCADGui
     if not FreeCADGui.Control.activeDialog():
         return False
     try:
-        from PySide import QtWidgets
-        for w in FreeCADGui.getMainWindow().findChildren(QtWidgets.QWidget):
+        for w in _panel_widgets():
             if w.metaObject().className().split('::')[-1] in PICK_PANELS and w.isVisible():
                 return True
     except Exception:
