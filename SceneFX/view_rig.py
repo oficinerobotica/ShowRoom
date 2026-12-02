@@ -113,7 +113,9 @@ def mirrors_of(doc, view):
         mirrors = _mirrors[doc.Name] = _Mirrors()
     view_utils.set_children(mirrors.ao, view_utils.geometry_nodes(view, doc, skip=('light',),
                                                                   skip_transparent=True))
-    view_utils.set_children(mirrors.casters, view_utils.geometry_nodes(view, doc))
+    # no annotations in the shadow maps: they are drawn in the middle of the frame
+    view_utils.set_children(mirrors.casters, view_utils.geometry_nodes(view, doc,
+                                                                       skip_annotations=True))
     return mirrors
 
 

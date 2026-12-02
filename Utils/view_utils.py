@@ -296,40 +296,51 @@ def transparent_switches():
     return switches
 
 
-def _paths_to(root, wrapper):
+def _groups_above(root, wrapper):
+    """Addresses of the groups on every path from ``root`` down to ``wrapper``.
+
+    Read while the search action is still alive: the paths belong to it, and
+    once it is gone they are empty (pivy does not keep them)."""
     search = coin.SoSearchAction()
     search.setNode(wrapper)
     search.setInterest(coin.SoSearchAction.ALL)
     search.setSearchingAll(True)
     search.apply(root)
     paths = search.getPaths()
-    return [paths[i] for i in range(paths.getLength())]
+    groups = set()
+    for i in range(paths.getLength()):
+        path = paths[i]
+        for j in range(path.getLength() - 1):
+            groups.add(node_address(path.getNode(j)))
+    return groups
 
 
-def without(root, switches):
+def without(root, switches, annotations=False):
     """``root``, or a copy of the groups above the nodes ``switches`` (addresses) with
     those nodes left out: the rest of the scene is shared, not copied.  Used to take a
     transparent part out of a pass without taking out the Part / assembly holding it.
-    Returns None when nothing is left.
+    With ``annotations`` the SoAnnotation nodes are left out too (see
+    ``geometry_nodes``).  Returns None when nothing is left.
 
     Polled several times a second (view_rig._watch): the search of the whole tree runs
     again only when the document changed (``forget_copies``) or a group on the way to a
     transparent part changed its children; hovering a face changes neither."""
-    if not switches:
+    if not switches and not annotations:
         return root
     address = node_address(root)
+    key = (address, bool(annotations))
     stamp = (_generation, frozenset(switches))
-    known = _seen.get(address)
+    known = _seen.get(key)
     if known is not None and known[0] == stamp and known[2] == _describe(root, known[1]):
         return known[3]
-    found, above = _search(root, switches)
+    found, above = _search(root, switches, annotations)
     if not found:
         result = root
     elif address in found:
         result = None
     else:
         result = _copy(root, found, above)
-    _seen[address] = (stamp, above, _describe(root, above), result)
+    _seen[key] = (stamp, above, _describe(root, above), result)
     return result
 
 
@@ -340,24 +351,29 @@ def forget_copies():
     _seen.clear()
 
 
-def _search(root, switches):
-    """The switches of ``switches`` under ``root`` and the groups above them."""
+def _search(root, switches, annotations=False):
+    """The switches of ``switches`` (and the annotations, if asked) under ``root``
+    and the groups above them."""
     found = {}                          # address -> wrapper
-    search = coin.SoSearchAction()
-    search.setType(coin.SoSwitch.getClassTypeId())
-    search.setInterest(coin.SoSearchAction.ALL)
-    search.setSearchingAll(True)
-    search.apply(root)
-    paths = search.getPaths()
-    for i in range(paths.getLength()):
-        tail = paths[i].getTail()
-        if node_address(tail) in switches:
-            found[node_address(tail)] = tail
+    kinds = []
+    if switches:
+        kinds.append((coin.SoSwitch, lambda node: node_address(node) in switches))
+    if annotations:
+        kinds.append((coin.SoAnnotation, lambda node: True))
+    for kind, wanted in kinds:
+        search = coin.SoSearchAction()
+        search.setType(kind.getClassTypeId())
+        search.setInterest(coin.SoSearchAction.ALL)
+        search.setSearchingAll(True)
+        search.apply(root)
+        paths = search.getPaths()
+        for i in range(paths.getLength()):
+            tail = paths[i].getTail()
+            if wanted(tail):
+                found[node_address(tail)] = tail
     above = set()
     for wrapper in found.values():
-        for path in _paths_to(root, wrapper):
-            for j in range(path.getLength() - 1):
-                above.add(node_address(path.getNode(j)))
+        above |= _groups_above(root, wrapper)
     return found, above
 
 
@@ -404,16 +420,25 @@ def _copy(node, found, above):
     return group
 
 
-_seen = {}          # root address -> (stamp, groups above, their description, result)
+_seen = {}          # (root address, annotations) -> (stamp, groups above, their description, result)
 _generation = 0     # bumped by forget_copies
 
 
-def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=False):
+def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=False,
+                   skip_annotations=False):
     """The view provider roots under the selection root: what the model is made of.
 
     ``skip`` lists the kinds of helpers of this workbench to leave out;
     ``skip_transparent`` leaves out the objects shown see-through, and only them: a
     Part or an assembly holding one keeps its other parts (see ``without``).
+
+    ``skip_annotations`` leaves out the SoAnnotation nodes (the joint markers of an
+    assembly, for one) for the passes drawn in the middle of the frame, like the
+    shadow maps.  An annotation met there queues a path to be drawn at the end of
+    the frame that starts at the pass's own scene instead of at the root of the
+    view; Coin replays all queued paths from the root of the first one, so the
+    other queued paths (light gizmos, shadow catcher) are lost or, in other
+    cases, FreeCAD crashes (see "Crash to avoid" in ambient_occlusion.py).
     """
     parts = SceneParts(view)
     if parts.selection is None:
@@ -434,8 +459,8 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
             address = node_address(child)
             if helpers.get(address) in skip:
                 continue
-            if clear:
-                child = without(child, clear)
+            if clear or skip_annotations:
+                child = without(child, clear, skip_annotations)
                 if child is None:
                     continue
             nodes.append(child)
