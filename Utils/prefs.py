@@ -30,6 +30,7 @@ DEFAULTS = {
     'InViewPanel': True, 'ShowGizmos': True, 'GizmoSize': 'M', 'SnapTarget': True,
     # panels and textures
     'FontScale': 1.0, 'UseQml': True, 'DefTileSize': 0.0,
+    'TextureQuality': 'High', 'TextureMaxSize': '4096',
     # floating properties panel
     'FloatingPanel': False, 'PanelVisibility': 'Fixed', 'PanelBlur': True, 'AutoTask': True,
     'PanelGeometry': '', 'PanelEasing': 'OutQuart', 'PanelAnimMs': 200, 'KeepOpenOnTask': True,

@@ -45,6 +45,10 @@ PROPERTIES = ('TextureImageRef', 'TextureScale', 'TextureRotation', 'TextureSour
               'TextureImage')       # older documents kept the image itself
 SHADED_MODES = ('Flat Lines', 'Shaded')
 MAX_TRIANGLES = 400000
+# image quality (Coin's SoComplexity.textureQuality) and the largest side an image keeps,
+# both ShowRoom preferences, shown in the Advanced section of the Appearance panel
+QUALITY = {'Low': 0.3, 'Medium': 0.5, 'High': 1.0}
+MAX_SIZES = ['1024', '2048', '4096', '8192', 'Original']
 DELAY_MS = 80
 
 _pending = set()
@@ -246,16 +250,11 @@ def _face_nodes(root):
     return coords, _find_type(root, 'SoNormal'), faces
 
 
-def _triangles(coords, normals, faces):
-    """Unshared triangle vertices with box-projected texture coordinates (in mm)."""
-    points = [p.getValue() for p in coords.point.getValues(0)]
+def _corners(faces):
+    """(a, b, c) of each triangle of the face set, in order (a polygon with more
+    corners counts as its first triangle)."""
     index = faces.coordIndex.getValues(0)
-    vectors = None
-    if normals is not None and normals.vector.getNum() == len(points):
-        vectors = [n.getValue() for n in normals.vector.getValues(0)]
-
-    out_points, out_normals, out_uv = [], [], []
-    count = 0
+    out = []
     i, n = 0, len(index)
     while i + 2 < n:
         a, b, c = index[i], index[i + 1], index[i + 2]
@@ -266,6 +265,48 @@ def _triangles(coords, normals, faces):
         while i < n and index[i] >= 0:      # polygon with more corners: skip the rest
             i += 1
         i += 1                              # the -1 that ends the face
+        out.append((a, b, c))
+    return out
+
+
+class _Lazy:
+    """``values[i].getValue()`` of a Coin list, read only for the indices asked for."""
+
+    def __init__(self, values):
+        self.values, self.read = values, {}
+
+    def __getitem__(self, i):
+        v = self.read.get(i)
+        if v is None:
+            v = self.read[i] = self.values[i].getValue()
+        return v
+
+
+def _triangles(coords, normals, faces, wanted=None):
+    """Unshared triangle vertices with box-projected texture coordinates (in mm).
+
+    ``wanted``: only the triangles of these (first, end) ranges, in this order (a
+    stretched image needs a few faces, not the whole object)."""
+    raw = coords.point.getValues(0)
+    corners = _corners(faces)
+    if wanted is None:
+        if len(corners) > MAX_TRIANGLES:
+            FreeCAD.Console.PrintWarning(
+                "ShowRoom: object too detailed, texture limited to %d triangles.\n"
+                % MAX_TRIANGLES)
+            corners = corners[:MAX_TRIANGLES]
+        points = [p.getValue() for p in raw]
+    else:
+        corners = [corners[t] for first, last in wanted
+                   for t in range(first, min(last, len(corners)))]
+        points = _Lazy(raw)
+    vectors = None
+    if normals is not None and normals.vector.getNum() == len(raw):
+        vectors = normals.vector.getValues(0)
+        vectors = [v.getValue() for v in vectors] if wanted is None else _Lazy(vectors)
+
+    out_points, out_normals, out_uv = [], [], []
+    for a, b, c in corners:
         pa, pb, pc = points[a], points[b], points[c]
         ux, uy, uz = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
         vx, vy, vz = pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]
@@ -291,13 +332,7 @@ def _triangles(coords, normals, faces):
         if vectors is None:
             length = (nx * nx + ny * ny + nz * nz) ** 0.5 or 1.0
             out_normals += [(nx / length, ny / length, nz / length)] * 3
-        count += 1
-        if count >= MAX_TRIANGLES:
-            FreeCAD.Console.PrintWarning(
-                "ShowRoom: object too detailed, texture limited to %d triangles.\n"
-                % MAX_TRIANGLES)
-            break
-    return out_points, out_normals, out_uv, count
+    return out_points, out_normals, out_uv, len(corners)
 
 
 # ----------------------------------------------------------------------- nodes
@@ -342,6 +377,12 @@ def _build():
     # texture coordinates of every triangle; each layer below draws some faces
     # (the object's texture, then each group of faces with its own image)
     body.addChild(_named(coin.SoTextureCoordinate2(), 'UV'))
+    # Coin's default texture quality (0.5) can shrink large images and filter them
+    # roughly: labels and photos look pixelated.  "High" (1.0) keeps every pixel and
+    # smooths the image with mipmaps when seen from far away.
+    quality = _named(coin.SoComplexity(), 'Quality')
+    quality.textureQuality = 1.0
+    body.addChild(quality)
     body.addChild(_named(coin.SoGroup(), 'Layers'))
 
     # Selected and preselected faces, drawn over the image in FreeCAD's
@@ -350,6 +391,8 @@ def _build():
     for suffix in ('Selected', 'Preselected'):      # the hovered face is drawn last
         highlight = coin.SoSeparator()
         highlight.addChild(_named(coin.SoMaterial(), suffix + 'Color'))
+        # in front of the images, also of the stretched ones (see _set_offsets)
+        highlight.addChild(_named(coin.SoPolygonOffset(), suffix + 'Offset'))
         highlight.addChild(_named(coin.SoGroup(), suffix))
         body.addChild(highlight)
     return root
@@ -393,6 +436,9 @@ def _face_starts(source):
 def _layers(source, owner):
     """What to draw: list of (faces, image, relief, strength, scale, rotation, fit).
 
+    ``fit`` is False for repeated tiles, else (width, height, across, up) of the
+    stretched image on each face, in mm (see ``_fit_geometry``).
+
     ``faces`` is None for "every face not in a group"."""
     from SceneFX import texture_faces
     out = []
@@ -403,7 +449,7 @@ def _layers(source, owner):
         if faces:
             out.append((tuple(faces), g['image'], g['relief'],
                         g['strength'] if g['relief'] else 0.0, g['scale'], g['rotation'],
-                        g['fit']))
+                        (g['fit_w'], g['fit_h'], g['fit_x'], g['fit_y']) if g['fit'] else False))
     image = image_of(owner)
     if image:
         relief = relief_of(owner)
@@ -444,47 +490,140 @@ def _triangle_index(ranges):
     return index
 
 
-def _fit_uv(source, root, ranges):
-    """Texture coordinates (0..1) that stretch the image once over each face of ``ranges``.
+def _fit_geometry(source, ranges, place=(0.0, 0.0, 0.0, 0.0), angle=0.0, aspect=1.0):
+    """Triangles (points, normals, texture coordinates) that show the image once on
+    each face of ``ranges``, cut where the image ends.
 
     Flat faces keep the box projection (the image stands the same way as the
-    tiles), scaled to the face.  Curved faces use the surface's own directions,
-    so that a picture goes round a cylinder like a label.  The list covers all
-    the triangles (other faces get 0, 0), as the layer's faces index it."""
+    tiles).  Curved faces use the surface's own directions, so that a picture
+    goes round a cylinder like a label; they are measured in mm along the surface.
+
+    ``place``: width and height of the image in mm (width 0: the width of the face;
+    height 0: from ``aspect``, the image's height / width, or the height of the face
+    when the width is 0 too), and where its middle is, in mm across and up from the
+    middle of the face; ``angle`` turns it (degrees) around its middle.  The
+    triangles are cut along the edges of the image, so that around it the face
+    shows, and at the edges of the face.
+
+    The triangles the image covers whole come first, with the very points of the
+    face (same depth: no flicker); the number of their corners is returned last.
+    The cut ones follow; they are drawn a little in front (see _set_offsets)."""
+    import math
+    width, height, across, up = (float(v) for v in place)
+    cos_a, sin_a = math.cos(math.radians(angle)), math.sin(math.radians(angle))
     # the same triangles as the textured copy, worked out again in Python: pivy
     # cannot read a texture coordinate list (SoMFVec2f) back from Coin
     nodes = _face_nodes(source.ViewObject.RootNode)
     if nodes is None:
-        return []
-    points, _normals, box, _count = _triangles(*nodes)
-    total = len(box)
-    uv = [(0.0, 0.0)] * total
-    shape = None
+        return [], [], [], 0
+    # only the triangles of these faces (not the whole object)
+    points, normals, box, _count = _triangles(*nodes, wanted=[(f, l) for _n, f, l in ranges])
     try:
-        shape = source.Shape.copy()
-        shape.Placement = FreeCAD.Placement()   # the view draws the shape in its own axes
+        shape = source.Shape                # not copied: only its curved faces are read
+        placement = shape.Placement         # the view draws the shape in its own axes
     except Exception:
         shape = None
+    whole, cut = [], []
+    hi = 0
     for face, first, last in ranges:
-        lo, hi = 3 * first, min(3 * last, total)
+        lo, hi = hi, hi + 3 * (last - first)
         if hi <= lo:
             continue
         values = None
         part = None
         if shape is not None and face >= 1:
             try:
-                part = shape.Faces[face - 1]
+                part = shape.getElement('Face%d' % face)
             except Exception:
-                part = None
+                try:
+                    part = shape.Faces[face - 1]
+                except Exception:
+                    part = None
         if part is not None and not _planar(part):
-            values = _surface_uv(part, points[lo:hi])
+            located = [placement.multVec(FreeCAD.Vector(*p)) for p in points[lo:hi]]
+            values = _surface_uv(part, located)
+            if values is not None:
+                su, sv = _mm_scales(part)
+                values = [(u * su, v * sv) for u, v in values]
         if values is None:
-            values = box[lo:hi]
+            values = box[lo:hi]                 # already in mm
         us, vs = [u for u, _v in values], [v for _u, v in values]
-        u0, v0 = min(us), min(vs)
-        du, dv = (max(us) - u0) or 1.0, (max(vs) - v0) or 1.0
-        uv[lo:hi] = [((u - u0) / du, (v - v0) / dv) for u, v in values]
-    return uv
+        face_w, face_h = (max(us) - min(us)) or 1.0, (max(vs) - min(vs)) or 1.0
+        # middle of the image, in mm, and its size
+        cu = (max(us) + min(us)) / 2.0 + across
+        cv = (max(vs) + min(vs)) / 2.0 + up
+        w = width if width > 0 else face_w
+        h = height if height > 0 else (w * aspect if width > 0 else face_h)
+        uv = []
+        for u, v in values:
+            dx, dy = u - cu, v - cv
+            # turned around its middle, in mm (so a turned label keeps its shape)
+            x, y = cos_a * dx - sin_a * dy, sin_a * dx + cos_a * dy
+            uv.append((x / w + 0.5, y / h + 0.5))
+        for t in range(lo, hi - 2, 3):
+            corners = [(points[t + k], normals[t + k] if t + k < len(normals) else (0, 0, 1),
+                        uv[t - lo + k]) for k in range(3)]
+            if all(-1e-9 <= c[2][0] <= 1 + 1e-9 and -1e-9 <= c[2][1] <= 1 + 1e-9
+                   for c in corners):
+                whole += corners                        # the face's own triangle
+                continue
+            polygon = _clip_to_image(corners)
+            for k in range(1, len(polygon) - 1):        # a fan of triangles
+                cut.extend((polygon[0], polygon[k], polygon[k + 1]))
+    every = whole + cut
+    return ([c[0] for c in every], [c[1] for c in every], [c[2] for c in every],
+            len(whole))
+
+
+def _mm_scales(face):
+    """mm per unit of the surface parameters (u, v) of ``face``, measured along the
+    middle of the face: on a cylinder, the radius for the angle and 1 for the height."""
+    try:
+        u0, u1, v0, v1 = face.ParameterRange
+        surface = face.Surface
+
+        def length(fixed_u, a, b):
+            total, last = 0.0, None
+            for i in range(17):
+                t = a + (b - a) * i / 16.0
+                p = surface.value(fixed_u, t) if fixed_u is not None else \
+                    surface.value(t, (v0 + v1) / 2.0)
+                if last is not None:
+                    total += (p - last).Length
+                last = p
+            return total
+        su = length(None, u0, u1) / (u1 - u0) if abs(u1 - u0) > 1e-12 else 1.0
+        sv = length((u0 + u1) / 2.0, v0, v1) / (v1 - v0) if abs(v1 - v0) > 1e-12 else 1.0
+        return (su or 1.0), (sv or 1.0)
+    except Exception:
+        return 1.0, 1.0
+
+
+def _clip_to_image(polygon):
+    """The part of ``polygon`` [(point, normal, (u, v))...] where 0 <= u, v <= 1."""
+    def mix(a, b, f):
+        return (tuple(x + (y - x) * f for x, y in zip(a[0], b[0])),
+                tuple(x + (y - x) * f for x, y in zip(a[1], b[1])),
+                tuple(x + (y - x) * f for x, y in zip(a[2], b[2])))
+    for axis, keep_above, edge in ((0, True, 0.0), (0, False, 1.0),
+                                   (1, True, 0.0), (1, False, 1.0)):
+        if not polygon:
+            break
+        inside = (lambda c: c[2][axis] >= edge) if keep_above else \
+            (lambda c: c[2][axis] <= edge)
+        out = []
+        for i, cur in enumerate(polygon):
+            prev = polygon[i - 1]
+            if inside(cur):
+                if not inside(prev):
+                    out.append(mix(prev, cur, (edge - prev[2][axis]) /
+                                   (cur[2][axis] - prev[2][axis])))
+                out.append(cur)
+            elif inside(prev):
+                out.append(mix(prev, cur, (edge - prev[2][axis]) /
+                               (cur[2][axis] - prev[2][axis])))
+        polygon = out
+    return polygon
 
 
 def _planar(face):
@@ -500,8 +639,15 @@ def _surface_uv(face, points):
     """(u, v) of ``points`` on the surface of ``face``, None if the surface cannot tell."""
     try:
         surface = face.Surface
-        values = [surface.parameter(FreeCAD.Vector(*p)) for p in points]
-        values = [(float(u), float(v)) for u, v in values]
+        known = {}                          # a corner is shared by several triangles
+        values = []
+        for p in points:
+            key = (p[0], p[1], p[2])
+            uv = known.get(key)
+            if uv is None:
+                u, v = surface.parameter(p if hasattr(p, 'Length') else FreeCAD.Vector(*p))
+                uv = known[key] = (float(u), float(v))
+            values.append(uv)
         periods = []
         for periodic, period in ((surface.isUPeriodic, surface.UPeriod),
                                  (surface.isVPeriodic, surface.VPeriod)):
@@ -536,8 +682,13 @@ def _new_layer():
     texture = coin.SoTexture2()                         # 2
     texture.model = coin.SoTexture2.MODULATE
     layer.addChild(texture)
-    fit = coin.SoSwitch()                               # 3: own coordinates when stretched
-    fit.addChild(coin.SoTextureCoordinate2())
+    fit = coin.SoSwitch()                               # 3: own triangles when stretched
+    fit.addChild(coin.SoGroup())
+    # 3: the face's own triangles the image covers whole, at the depth of the face;
+    # 4: the cut ones (layer child 6) are not exactly the face's: a little in front
+    for node in (coin.SoCoordinate3(), coin.SoNormal(), coin.SoTextureCoordinate2(),
+                 coin.SoIndexedFaceSet(), coin.SoPolygonOffset()):
+        fit.getChild(0).addChild(node)
     fit.whichChild = coin.SO_SWITCH_NONE
     layer.addChild(fit)
     normals = coin.SoNormalBinding()
@@ -555,47 +706,74 @@ def _update_layers(root, source, owner, signature):
     layers, taken = _layers(source, owner)
     group = _part(root, 'Layers')
     starts, total = None, _triangle_count(root)
+    limit = _size_limit()
     for i, (faces, image, relief, strength, scale, angle, fit) in enumerate(layers):
         # FreeCAD keeps a new image under the name of the old copy: compare the files too
-        key = repr((signature, faces, sorted(taken) if faces is None else None, fit,
-                    _stamp(image), _stamp(relief) if relief else None, round(strength, 1)))
+        picture = repr((_stamp(image), _stamp(relief) if relief else None,
+                        round(strength, 1), limit))
+        # what the triangles depend on (a stretched image: its place, turn and proportions)
+        shape_key = repr((signature, faces, sorted(taken) if faces is None else None, fit,
+                          (round(angle, 4), _stamp(image)) if fit else None))
         if i < group.getNumChildren():
             layer = group.getChild(i)
         else:
             layer = _new_layer()
             group.addChild(layer)
         info = layer.getChild(0)
-        if info.string.getValue().getString() != key:
-            info.string = key
+        old_shape, _, old_picture = info.string.getValue().getString().partition('\n')
+        if (old_shape, old_picture) != (shape_key, picture):
+            info.string = shape_key + '\n' + picture
+        texture = layer.getChild(2)
+        if old_picture != picture:
+            # moving or turning a stretched image does not read the image again
+            _load_image(texture, image, relief, strength, limit)
+        if old_shape != shape_key:
             if starts is None:
                 starts = _face_starts(source)
             ranges = _layer_ranges(faces, taken, starts, total)
-            index = _triangle_index(ranges)
+            switch = layer.getChild(3)
+            own = switch.getChild(0)
+            for node, field in ((own.getChild(0), 'point'), (own.getChild(1), 'vector'),
+                                (own.getChild(2), 'point'), (own.getChild(3), 'coordIndex')):
+                getattr(node, field).setNum(0)
+            if fit:
+                # its own triangles, cut where the image ends (it is not repeated)
+                from PySide import QtGui
+                size = QtGui.QImageReader(image).size()
+                aspect = size.height() / float(size.width()) \
+                    if size.isValid() and size.width() > 0 else 1.0
+                points, normals, uv, whole = _fit_geometry(source, ranges, fit, angle, aspect)
+                for node, field, values in ((own.getChild(0), 'point', points),
+                                            (own.getChild(1), 'vector', normals),
+                                            (own.getChild(2), 'point', uv)):
+                    if values:
+                        getattr(node, field).setValues(0, len(values), values)
+                inner = []
+                for v in range(0, whole, 3):
+                    inner += (v, v + 1, v + 2, -1)
+                if inner:
+                    own.getChild(3).coordIndex.setValues(0, len(inner), inner)
+                index = []
+                for v in range(whole, len(points), 3):
+                    index += (v, v + 1, v + 2, -1)
+            else:
+                index = _triangle_index(ranges)
             shape = layer.getChild(6)
             shape.coordIndex.setNum(0)
             if index:
                 shape.coordIndex.setValues(0, len(index), index)
-            switch, own = layer.getChild(3), layer.getChild(3).getChild(0)
-            own.point.setNum(0)
-            if fit:
-                uv = _fit_uv(source, root, ranges)
-                if uv:
-                    own.point.setValues(0, len(uv), uv)
             switch.whichChild = coin.SO_SWITCH_ALL if fit else coin.SO_SWITCH_NONE
-            texture = layer.getChild(2)
-            # stretched: the image is not repeated past the edges of the face
             wrap = coin.SoTexture2.CLAMP if fit else coin.SoTexture2.REPEAT
-            texture.wrapS = wrap
-            texture.wrapT = wrap
-            _load_image(texture, image, relief, strength)
+            if texture.wrapS.getValue() != wrap:
+                texture.wrapS = wrap
+                texture.wrapT = wrap
         transform = layer.getChild(1)
-        angle *= 0.017453292519943295
         if fit:
-            scale = 1.0                         # 0..1 already covers the face
-        center = (0.5, 0.5) if fit else (0.0, 0.0)
+            scale, angle = 1.0, 0.0         # turned and placed in the triangles already
+        angle *= 0.017453292519943295
         now = transform.center.getValue()
-        if abs(now[0] - center[0]) > 1e-12 or abs(now[1] - center[1]) > 1e-12:
-            transform.center = center
+        if abs(now[0]) > 1e-12 or abs(now[1]) > 1e-12:
+            transform.center = (0.0, 0.0)
         if abs(transform.scaleFactor.getValue()[0] - 1.0 / scale) > 1e-12:
             transform.scaleFactor = (1.0 / scale, 1.0 / scale)
         if abs(transform.rotation.getValue() - angle) > 1e-9:
@@ -632,6 +810,11 @@ def _update(source, owner):
         info.string = signature
 
     drawn = _update_layers(root, source, owner, signature)
+    quality = _part(root, 'Quality')
+    if quality is not None:
+        wanted_quality = _quality()
+        if abs(quality.textureQuality.getValue() - wanted_quality) > 1e-6:
+            quality.textureQuality = wanted_quality
 
     _watch_mode(source, vobj)
     mode = str(getattr(vobj, 'DisplayMode', 'Flat Lines'))
@@ -640,6 +823,7 @@ def _update(source, owner):
     offset = _part(root, 'Offset')
     if bool(offset.on.getValue()) != (mode == 'Flat Lines'):
         offset.on = (mode == 'Flat Lines')
+    _set_offsets(root, mode == 'Flat Lines')
     show = bool(vobj.Visibility) and mode in SHADED_MODES and drawn
     switch = view_utils.find_child(root, NODE_NAME + 'Switch')
     wanted = coin.SO_SWITCH_ALL if show else coin.SO_SWITCH_NONE
@@ -647,7 +831,32 @@ def _update(source, owner):
         switch.whichChild = wanted
 
 
-_baked_cache = {}       # (image stamp, relief stamp, strength) -> (w, h, components, bytes)
+def _set_offsets(root, flat_lines):
+    """Depth of what is drawn over the faces.  The copy has exactly the depth of the
+    faces (pushed back like them in Flat Lines: factor 1, units 1).  A stretched image
+    has its own cut triangles, whose depth differs by a hair, more so on faces seen
+    at a grazing angle: it comes clearly in front (slope and units), so that it does
+    not flicker with the face.  The highlight comes further in front, so that the
+    face under the mouse shows over every image."""
+    base = 1.0 if flat_lines else 0.0
+    wanted = []
+    group = _part(root, 'Layers')
+    for i in range(group.getNumChildren() if group is not None else 0):
+        own = group.getChild(i).getChild(3).getChild(0)
+        if own.getNumChildren() > 4:
+            wanted.append((own.getChild(4), base - 1.0, base - 4.0))
+    for suffix in ('Selected', 'Preselected'):
+        node = _part(root, suffix + 'Offset')
+        if node is not None:
+            wanted.append((node, base - 2.0, base - 8.0))
+    for node, factor, units in wanted:
+        if abs(node.factor.getValue() - factor) > 1e-9:
+            node.factor = factor
+        if abs(node.units.getValue() - units) > 1e-9:
+            node.units = units
+
+
+_baked_cache = {}       # (image, relief, strength, limit) -> (w, h, components, bytes)
 
 
 def _pixels(image, fmt):
@@ -660,22 +869,44 @@ def _pixels(image, fmt):
     return np.frombuffer(raw[:line * h], dtype=np.uint8).reshape(h, line)[:, :w * 4].reshape(h, w, 4)
 
 
-def _baked(path, relief, strength):
-    """The image shaded by its relief map, ready for SoSFImage (rows from the bottom)."""
-    key = (_stamp(path), _stamp(relief), round(strength, 1))
+def _quality():
+    from Utils import prefs
+    return QUALITY.get(prefs.get('TextureQuality'), 1.0)
+
+
+def _size_limit():
+    """Largest side an image keeps on the graphics card, in pixels (0 = as it is)."""
+    from Utils import prefs
+    value = str(prefs.get('TextureMaxSize'))
+    return int(value) if value.isdigit() else 0
+
+
+def _image_pixels(path, relief, strength, limit):
+    """The image ready for SoSFImage (rows from the bottom): made smaller than ``limit``
+    and shaded by its relief."""
+    key = (_stamp(path), _stamp(relief) if relief else None, round(strength, 1), limit)
     if key in _baked_cache:
         return _baked_cache[key]
     import numpy as np
-    from PySide import QtGui
-    from SceneFX import relief_maps
-    color_image, relief_image = QtGui.QImage(path), QtGui.QImage(relief)
-    if color_image.isNull() or relief_image.isNull():
+    from PySide import QtCore, QtGui
+    image = QtGui.QImage(path)
+    if image.isNull():
         return None
-    alpha = color_image.hasAlphaChannel()
-    color = _pixels(color_image, QtGui.QImage.Format_RGBA8888)
-    normals = relief_maps.relief_normals(_pixels(relief_image, QtGui.QImage.Format_RGBA8888)[..., :3])
-    rgb = relief_maps.shade_with_relief(color[..., :3], normals, strength / 100.0)
-    out = np.dstack([rgb, color[..., 3]]) if alpha else rgb
+    if limit and max(image.width(), image.height()) > limit:
+        image = image.scaled(limit, limit, QtCore.Qt.KeepAspectRatio,
+                             QtCore.Qt.SmoothTransformation)
+    alpha = image.hasAlphaChannel()
+    color = _pixels(image, QtGui.QImage.Format_RGBA8888)
+    rgb = color[..., :3]
+    if relief and strength > 0:
+        from SceneFX import relief_maps
+        relief_image = QtGui.QImage(relief)
+        if not relief_image.isNull():
+            normals = relief_maps.relief_normals(
+                _pixels(relief_image, QtGui.QImage.Format_RGBA8888)[..., :3])
+            rgb = relief_maps.shade_with_relief(rgb, normals, strength / 100.0)
+    out = np.dstack([rgb, color[..., 3]]) if alpha else np.asarray(rgb)
+    out = out.astype(np.uint8)
     data = (out.shape[1], out.shape[0], out.shape[2],
             np.ascontiguousarray(out[::-1]).tobytes())          # Coin starts at the bottom
     if len(_baked_cache) > 6:
@@ -684,21 +915,36 @@ def _baked(path, relief, strength):
     return data
 
 
-def _load_image(texture, path, relief, strength):
-    """Give ``texture`` the image file, or the image shaded by its relief (see the top
-    of this module: the relief is baked, it does not follow the lights of the scene)."""
-    if relief and strength > 0:
-        try:
-            pixels = _baked(path, relief, strength)
-        except Exception as e:
-            FreeCAD.Console.PrintWarning('ShowRoom: relief map %s: %s\n' % (relief, e))
-            pixels = None
-        if pixels is not None:
-            w, h, nc, data = pixels
-            texture.image.setValue(coin.SbVec2s(w, h), nc, data)
+def _load_image(texture, path, relief, strength, limit=0):
+    """Give ``texture`` the image file, or the image made smaller or shaded by its relief
+    (see the top of this module: the relief is baked, it does not follow the lights of
+    the scene)."""
+    relief = relief if relief and strength > 0 else ''
+    if not relief:
+        from PySide import QtGui
+        size = QtGui.QImageReader(path).size()
+        if not limit or not size.isValid() or max(size.width(), size.height()) <= limit:
+            texture.filename = ''
+            texture.filename = path
             return
+    try:
+        pixels = _image_pixels(path, relief, strength, limit)
+    except Exception as e:
+        FreeCAD.Console.PrintWarning('ShowRoom: image %s: %s\n' % (os.path.basename(path), e))
+        pixels = None
+    if pixels is None:
+        texture.filename = ''
+        texture.filename = path
+        return
+    w, h, nc, data = pixels
     texture.filename = ''
-    texture.filename = path
+    texture.image.setValue(coin.SbVec2s(w, h), nc, data)
+
+
+def reload_all():
+    """Draw every texture again (after the quality or the size limit changed)."""
+    for doc in FreeCAD.listDocuments().values():
+        schedule(doc)
 
 
 def _stamp(path):
@@ -801,17 +1047,36 @@ def _textured(doc_name, obj_name):
     return obj
 
 
-def refresh_selection(doc):
-    """Show the selected faces of the textured objects of ``doc``."""
+_selection_shown = set()   # (document, object) showing the selection highlight
+
+
+def refresh_selection(doc=None):
+    """Show the selected faces on the textured copies.
+
+    The selection is read resolved and from every document: a face picked on a
+    part of an assembly, or on a link, belongs to an object of another document
+    (the one the part comes from), and that object's copy draws the highlight."""
+    global _selection_shown
     import FreeCADGui
     try:
         selected = {}
-        for item in FreeCADGui.Selection.getSelectionEx(doc.Name):
+        for item in FreeCADGui.Selection.getSelectionEx('*', 1):
+            obj = item.Object
             names = list(item.SubElementNames) or ['']
-            selected.setdefault(item.ObjectName, []).extend(names)
+            # 'Pad.Face3' picked on a Body: the face of the feature drawing it
+            for name in names:
+                parts = name.split('.')
+                target = obj
+                if len(parts) > 1:
+                    target = obj.Document.getObject(parts[-2]) or obj
+                key = (target.Document.Name, target.Name)
+                selected.setdefault(key, []).append(parts[-1])
         color = _color('SelectionColor', 0x00abffff)
-        for obj in doc.Objects:
-            _show_faces(obj, 'Selected', selected.get(obj.Name), color)
+        for key in set(selected) | _selection_shown:
+            target = _textured(*key)
+            if target is not None:
+                _show_faces(target, 'Selected', selected.get(key), color)
+        _selection_shown = set(selected)
     except Exception as error:
         FreeCAD.Console.PrintLog("ShowRoom: selection highlight skipped: %s\n" % error)
 
@@ -838,10 +1103,9 @@ class _SelectionObserver:
                 _show_faces(target, 'Preselected', None, None)
 
     def _changed(self, doc_name):
-        if doc_name in _textured_docs:
-            doc = FreeCAD.listDocuments().get(doc_name)
-            if doc is not None:
-                refresh_selection(doc)
+        # the textured part may come from another document (an assembly, a link)
+        if _textured_docs or _selection_shown:
+            refresh_selection()
 
     def addSelection(self, doc, obj, sub, pos):
         self._changed(doc)
@@ -853,8 +1117,7 @@ class _SelectionObserver:
         self._changed(doc)
 
     def clearSelection(self, doc):
-        for name in ([doc] if doc else list(_textured_docs)):
-            self._changed(name)
+        self._changed(doc)
 
 
 def sync_document(doc):

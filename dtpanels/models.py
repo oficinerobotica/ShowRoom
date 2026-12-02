@@ -985,6 +985,7 @@ class AppearanceModel(Model):
         rows.append(param('TextureRotation', 'Rotation', 'number', 'Texture',
                           lambda: self._first_face()['rotation'], put('rotation'), min=0,
                           max=360, step=5, unit='°', decimals=0))
+        rows += self._advanced_rows(first)
         if first['relief']:
             rows.append(param('TextureReliefStrength', 'Relief', 'number', 'Texture',
                               lambda: self._first_face()['strength'], put('strength'), min=0,
@@ -1008,7 +1009,11 @@ class AppearanceModel(Model):
                             self._set_texture, browseLabel='Your image…',
                             tip='The image for the selected faces; "None" gives them back '
                                 'to the texture of the body'))
-            return [p for p in ps + self._texture_rows_faces() if p is not None]
+            rows = self._texture_rows_faces()
+            # the Advanced section comes last, under the notes
+            advanced = [r for r in rows if r.get('section') == 'Advanced']
+            rows = [r for r in rows if r.get('section') != 'Advanced']
+            return [p for p in ps + rows + advanced if p is not None]
         ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
               self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
                            step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100),
@@ -1049,7 +1054,59 @@ class AppearanceModel(Model):
                    param('projection', 'Box projection: each face takes the image from the axis '
                          'it faces most, at real size. Shown in the Flat Lines and Shaded modes.',
                          'note', 'Texture', None, None)]
+            ps += self._advanced_rows(None)
         return [p for p in ps if p is not None]
+
+    def _advanced_rows(self, first):
+        """Advanced section: image quality and size limit (for all the textures), and
+        where a stretched image sits on its faces."""
+        from SceneFX import textures
+        from Utils import prefs
+
+        def pref(name):
+            def put(value):
+                if str(prefs.get(name)) != str(value):
+                    prefs.set(name, str(value))
+                    textures.reload_all()
+            return lambda: str(prefs.get(name)), put
+        get_q, put_q = pref('TextureQuality')
+        get_m, put_m = pref('TextureMaxSize')
+        rows = [param('TextureQuality', 'Image quality', 'enum', 'Advanced', get_q, put_q,
+                      options=list(textures.QUALITY), collapsed=True,
+                      tip='For all the textures. High keeps every pixel and smooths the image '
+                          'from far away; Low uses less memory on the graphics card'),
+                param('TextureMaxSize', 'Largest image side', 'enum', 'Advanced', get_m, put_m,
+                      options=list(textures.MAX_SIZES), collapsed=True,
+                      optionLabels=[m if m.isdigit() else 'Any' for m in textures.MAX_SIZES],
+                      tip='For all the textures, in pixels: larger images are made smaller '
+                          'on the graphics card (the file is not changed)')]
+        if first and first.get('fit'):
+            def put(name):
+                return lambda value: self._set_faces(**{name: float(value)})
+
+            def get(name, default):
+                return lambda: float(self._first_face().get(name, default))
+            # slider range: about the size of the body (typing a larger value works)
+            reach = max(50.0, nice(textures.default_scale(self.faces[0][0]) * 2.0))
+            rows += [param('TextureFitWidth', 'Image width', 'number', 'Advanced',
+                           get('fit_w', 0.0), put('fit_w'), min=0, max=reach, step=1,
+                           unit='mm', decimals=1, hardMin=0, special='Fill face',
+                           tip='Width of the label; 0 = as wide as the face'),
+                     param('TextureFitHeight', 'Image height', 'number', 'Advanced',
+                           get('fit_h', 0.0), put('fit_h'), min=0, max=reach, step=1,
+                           unit='mm', decimals=1, hardMin=0, special='Auto',
+                           tip='0 = from the proportions of the image, so it is not '
+                               'stretched (as high as the face when the width is 0 too)'),
+                     param('TextureFitX', 'Position across', 'number', 'Advanced',
+                           get('fit_x', 0.0), put('fit_x'), min=-reach / 2, max=reach / 2,
+                           step=1, unit='mm', decimals=1,
+                           tip='Middle of the image, from the middle of the face'),
+                     param('TextureFitY', 'Position up', 'number', 'Advanced',
+                           get('fit_y', 0.0), put('fit_y'), min=-reach / 2, max=reach / 2,
+                           step=1, unit='mm', decimals=1,
+                           tip='Middle of the image, from the middle of the face; '
+                               'what goes past the edge of the face is cut')]
+        return rows
 
     def _relief_param(self, textured):
         from SceneFX import textures

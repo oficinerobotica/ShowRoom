@@ -17,6 +17,10 @@ faces" group of the object:
     TextureFacesRotation<k>         rotation of the image
     TextureFacesFit<k>              True: one image stretched over each face,
                                     not repeated (a label, a photo)
+    TextureFacesFitWidth<k>         stretched image: its width in mm (0 = the face)
+    TextureFacesFitHeight<k>        its height in mm (0 = from the image proportions)
+    TextureFacesFitX<k>             where its middle is, in mm across and up from
+    TextureFacesFitY<k>             the middle of the face
     TextureFacesReliefRef<k>        where the relief map is (optional)
     TextureFacesReliefSource<k>     its name, '' for no relief (hidden)
     TextureFacesReliefStrength<k>   relief strength in percent
@@ -32,7 +36,13 @@ import FreeCAD
 PREFIX = 'TextureFaces'
 GROUP = 'Texture faces'
 _KEY_RE = re.compile(r'^' + PREFIX + r'(\d+)$')
-FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'Fit', 'ReliefRef', 'ReliefSource',
+FIT_FIELDS = (('FitWidth', 'fit_w', 'Width of the image in mm, 0 = the width of the face'),
+              ('FitHeight', 'fit_h', 'Height of the image in mm, 0 = from its proportions'),
+              ('FitX', 'fit_x', 'Middle of the image: mm across from the middle of the face'),
+              ('FitY', 'fit_y', 'Middle of the image: mm up from the middle of the face'))
+FIELDS = ('ImageRef', 'Source', 'Scale', 'Rotation', 'Fit', 'FitWidth', 'FitHeight',
+          'FitX', 'FitY', 'FitSize',
+          'ReliefRef', 'ReliefSource',
           'ReliefStrength', 'Names')
 _UNSET = object()
 
@@ -91,10 +101,19 @@ def groups(obj):
         if not relief_source or not relief:
             relief, relief_source = '', ''
         out.append(dict(k=k, faces=_face_names(obj, k), image=image,
+                        # the references as stored: kept when the faces move to another
+                        # group, so that the image is not read and looked up again
+                        ref=get('ImageRef', '') or '',
+                        relief_ref=(get('ReliefRef', '') or '') if relief else '',
                         source=get('Source', '') or os.path.basename(image),
                         scale=max(_num(get('Scale', 50.0)), 1e-6),
                         rotation=_num(get('Rotation', 0.0)),
                         fit=bool(get('Fit', False)),
+                        fit_w=max(0.0, _num(get('FitWidth', 0.0))),
+                        fit_h=max(0.0, _num(get('FitHeight', 0.0))),
+                        # FitSize: a first test version had percent here, not mm
+                        fit_x=0.0 if get('FitSize') is not None else _num(get('FitX', 0.0)),
+                        fit_y=0.0 if get('FitSize') is not None else _num(get('FitY', 0.0)),
                         relief=relief, relief_source=relief_source,
                         strength=max(0.0, float(get('ReliefStrength', 100.0)))))
     out.sort(key=lambda g: g['k'])
@@ -109,7 +128,9 @@ def group_of(obj, face):
 
 
 def _settings_key(s):
-    return (s['source'], round(s['scale'], 6), round(s['rotation'], 6), bool(s.get('fit')),
+    fit = bool(s.get('fit'))
+    place = tuple(round(s.get(key, 0.0), 4) for _f, key, _d in FIT_FIELDS) if fit else None
+    return (s['source'], round(s['scale'], 6), round(s['rotation'], 6), fit, place,
             s['relief_source'],
             round(s['strength'], 3))
 
@@ -153,7 +174,8 @@ def _write(obj, k, faces, s):
     _add(obj, 'App::PropertyLength', p('Scale'), 'Size of one repetition of the image')
     _add(obj, 'App::PropertyAngle', p('Rotation'), 'Rotation of the image on these faces')
     if getattr(obj, p('Source'), None) != s['source'] or not getattr(obj, p('ImageRef'), ''):
-        setattr(obj, p('ImageRef'), texture_store.ref_for(obj.Document, s['image']))
+        setattr(obj, p('ImageRef'), s.get('ref') or texture_store.ref_for(obj.Document,
+                                                                          s['image']))
         setattr(obj, p('Source'), s['source'])
     if abs(_num(getattr(obj, p('Scale'))) - s['scale']) > 1e-9:
         setattr(obj, p('Scale'), s['scale'])
@@ -164,16 +186,28 @@ def _write(obj, k, faces, s):
              'One image stretched over each face instead of repeated tiles')
         if not getattr(obj, p('Fit')):
             setattr(obj, p('Fit'), True)
-    elif p('Fit') in obj.PropertiesList:
-        obj.removeProperty(p('Fit'))
+        if p('FitSize') in obj.PropertiesList:          # percent, from a first test version
+            for field in ('FitSize', 'FitX', 'FitY'):
+                if p(field) in obj.PropertiesList:
+                    obj.removeProperty(p(field))
+        for field, key, doc in FIT_FIELDS:
+            value = float(s.get(key, 0.0))
+            _add(obj, 'App::PropertyDistance' if key in ('fit_x', 'fit_y') else
+                 'App::PropertyLength', p(field), doc)
+            if abs(_num(getattr(obj, p(field))) - value) > 1e-9:
+                setattr(obj, p(field), value)
+    else:
+        for field in ('Fit', 'FitWidth', 'FitHeight', 'FitX', 'FitY', 'FitSize'):
+            if p(field) in obj.PropertiesList:
+                obj.removeProperty(p(field))
     if s['relief_source']:
         _add(obj, 'App::PropertyString', p('ReliefRef'), 'Where the relief map is',
              hidden=True)
         _add(obj, 'App::PropertyString', p('ReliefSource'), 'Name of the relief map', hidden=True)
         _add(obj, 'App::PropertyFloat', p('ReliefStrength'), 'Relief strength in percent')
         if getattr(obj, p('ReliefSource')) != s['relief_source']:
-            setattr(obj, p('ReliefRef'), texture_store.ref_for(obj.Document, s['relief'],
-                                                                relief=True))
+            setattr(obj, p('ReliefRef'), s.get('relief_ref') or
+                    texture_store.ref_for(obj.Document, s['relief'], relief=True))
             setattr(obj, p('ReliefSource'), s['relief_source'])
         if abs(float(getattr(obj, p('ReliefStrength'))) - s['strength']) > 1e-9:
             setattr(obj, p('ReliefStrength'), s['strength'])
@@ -200,7 +234,9 @@ def _defaults(obj):
     relief = textures.relief_of(obj)
     return dict(image=image, source=getattr(obj, 'TextureSource', '') or os.path.basename(image),
                 scale=max(_num(scale), 1e-6), rotation=_num(getattr(obj, 'TextureRotation', 0.0)),
-                fit=False, relief=relief,
+                fit=False, fit_w=0.0, fit_h=0.0, fit_x=0.0, fit_y=0.0, relief=relief,
+                ref=getattr(obj, 'TextureImageRef', '') or '',
+                relief_ref=(getattr(obj, 'TextureReliefRef', '') or '') if relief else '',
                 relief_source=os.path.basename(relief) if relief else '',
                 strength=textures.relief_strength(obj) if relief else 100.0)
 
@@ -212,7 +248,8 @@ def settings_of(obj, face):
 
 
 def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=_UNSET,
-              relief=_UNSET, fit=_UNSET):
+              relief=_UNSET, fit=_UNSET, fit_w=_UNSET, fit_h=_UNSET, fit_x=_UNSET,
+              fit_y=_UNSET):
     """Change what ``faces`` ('Face3', ...) of ``obj`` show.
 
     ``image``: a picture path, or '' to give the faces back to the object's texture.
@@ -231,6 +268,7 @@ def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=
                 s = None
             else:
                 s['image'], s['source'] = image, os.path.basename(image)
+                s['ref'] = s['relief_ref'] = ''         # a new image: look it up
                 found = relief_maps.relief_for(image)
                 s['relief'], s['relief_source'] = found, os.path.basename(found) if found else ''
                 if found:
@@ -244,10 +282,15 @@ def set_faces(obj, faces, image=_UNSET, scale=_UNSET, rotation=_UNSET, strength=
                 s['rotation'] = float(rotation)
             if fit is not _UNSET:
                 s['fit'] = bool(fit)
+            for key, value in (('fit_w', fit_w), ('fit_h', fit_h), ('fit_x', fit_x),
+                               ('fit_y', fit_y)):
+                if value is not _UNSET:
+                    s[key] = float(value)
             if strength is not _UNSET:
                 s['strength'] = max(0.0, float(strength))
             if relief is not _UNSET:
                 s['relief'], s['relief_source'] = relief, os.path.basename(relief) if relief else ''
+                s['relief_ref'] = ''
         wanted[face] = s
 
     # take the faces out of their groups, then put them where their settings are
