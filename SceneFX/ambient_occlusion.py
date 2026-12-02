@@ -104,11 +104,13 @@ vec3 positionAt(vec2 uv, out float valid) {
     return vec3(xe, ye, ze);
 }
 
-// output: visibility, eye space normal x and y, eye depth (0 = background)
+// output: visibility, eye space normal x and y, eye depth.  The depth can be
+// zero or negative (an orthographic camera can sit inside the model), so the
+// background is marked with a depth of -1e30 instead.
 void main() {
     float valid;
     vec3 C = positionAt(dt_uv, valid);
-    if (valid < 0.5) { gl_FragColor = vec4(1.0, 0.0, 0.0, 0.0); return; }
+    if (valid < 0.5) { gl_FragColor = vec4(1.0, 0.0, 0.0, -1e30); return; }
 
     // surface normal from the depth neighbours, taking on each axis the side
     // with the smaller depth step so that silhouettes do not bend it
@@ -161,7 +163,7 @@ void main() {
 """
 
 BLUR_FRAGMENT = """#version 120
-uniform sampler2D dt_aoTex;   // visibility, normal x and y, eye depth (0 = background)
+uniform sampler2D dt_aoTex;   // visibility, normal x and y, eye depth (-1e30 = background)
 uniform vec2 dt_step;         // one texel along the direction of the blur, in uv
 uniform vec2 dt_aoTexel;      // size of a texel in uv
 uniform float dt_radius;      // world units
@@ -185,12 +187,12 @@ void main() {
     vec2 lo = 0.5 * dt_aoTexel;
     vec2 uv0 = clamp((floor(dt_uv / dt_aoTexel + 0.01) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
     vec4 c = texture2D(dt_aoTex, uv0);
-    if (c.a <= 0.0) { gl_FragColor = c; return; }
+    if (c.a < -1e29) { gl_FragColor = c; return; }
     vec3 nc = normalOf(c);
     vec3 C = eyeAt(uv0, c.a);
     // how far off the plane of this pixel a neighbour may be and still count
-    // as the same surface (the depth is a half float: allow for its precision)
-    float tolerance = 0.1 * dt_radius + 0.003 * c.a;
+    // as the same surface
+    float tolerance = 0.1 * dt_radius + 1e-4 * abs(c.a);
     float sum = c.r;
     float weight = 1.0;
     // a pixel with no neighbour on its own surface (a face one or two pixels
@@ -202,7 +204,7 @@ void main() {
         for (int side = -1; side <= 1; side += 2) {
             vec2 uv = clamp(uv0 + float(i * side) * dt_step, lo, 1.0 - lo);
             vec4 s = texture2D(dt_aoTex, uv);
-            float valid = step(1e-6, s.a);
+            float valid = step(-1e29, s.a);
             float plane = abs(dot(eyeAt(uv, s.a) - C, nc));
             float facing = max(dot(normalOf(s), nc), 0.0);
             facing *= facing;
@@ -245,7 +247,7 @@ void main() {
             vec2 uv = clamp((base + vec2(float(i), float(j)) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
             vec4 s = texture2D(dt_aoTex, uv);
             float bilinear = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
-            float w = (bilinear + 1e-3) * step(1e-6, s.a)
+            float w = (bilinear + 1e-3) * step(-1e29, s.a)
                       * max(0.0, 1.0 - abs(s.a - center.r) / dt_radius) + 1e-5;
             sum += w * s.r;
             weight += w;
@@ -411,7 +413,7 @@ def _blur(width, height, camera, source, step, radius):
                              _vec2('dt_aoTexel', 1.0 / width, 1.0 / height),
                              radius]))
     scene.addChild(_quad())
-    return _texture(width, height, coin.SoSceneTexture2.RGBA16F, scene)
+    return _texture(width, height, coin.SoSceneTexture2.RGBA32F, scene)
 
 
 def build(width, height, camera, scene, radius, intensity, quality):
@@ -457,8 +459,9 @@ def build(width, height, camera, scene, radius, intensity, quality):
                                 radius_ao,
                                 intensity_ao]))
     ao_scene.addChild(_quad())
-    # half floats: the normal and the depth travel along with the occlusion
-    ao_tex = _texture(ao_w, ao_h, coin.SoSceneTexture2.RGBA16F, ao_scene)
+    # the normal and the depth travel along with the occlusion.  Full floats:
+    # half floats lose the depth (steps of 1 at 2000, nothing above 65504)
+    ao_tex = _texture(ao_w, ao_h, coin.SoSceneTexture2.RGBA32F, ao_scene)
 
     # passes 3 and 4: blur across, then down
     radius_x = _named(_float('dt_radius', radius), 'Radius')
