@@ -10,6 +10,12 @@ silhouette as a transparent dark stain.
 It does not depend on the camera of the view: the texture is redrawn only
 when the model or the light changes, so it costs nothing while navigating.
 It is independent of the real-time shadows, and can be used with or without.
+
+The whole catcher sits in an SoAnnotation, like ambient occlusion and for the
+same reason (see the "Crash to avoid" note in ambient_occlusion.py): its
+texture redraws the model, and a path queued from inside that pass crashes
+Coin -- seen when dragging a part of an assembly in edit, whose parts and
+joint markers are drawn at the end of the frame.
 """
 import math
 
@@ -83,7 +89,7 @@ def build(caster_scene, quality):
     texture = fx._texture(resolution, resolution, coin.SoSceneTexture2.RGBA8, scene)
     texture.setName(ROOT_NAME + 'Texture')
 
-    root = coin.SoSeparator()
+    root = coin.SoAnnotation()          # drawn at the end of the frame: nothing queued
     root.setName(ROOT_NAME)
     info = coin.SoInfo()
     info.setName(ROOT_NAME + 'Info')

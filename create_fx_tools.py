@@ -45,42 +45,91 @@ def toggleAmbientOcclusion(doc):
     cfg.AmbientOcclusion = not cfg.AmbientOcclusion
 
 
-class ToggleShadowsCommand:
+def _scene(doc):
+    """The scene configuration of ``doc``, or None: looked up among the
+    Python groups only, as the buttons ask for it at every refresh."""
+    if doc is None:
+        return None
+    try:
+        for obj in doc.findObjects(Type='App::DocumentObjectGroupPython'):
+            if create_scene_config.isSceneFolder(obj):
+                return obj
+    except Exception:
+        pass
+    return None
+
+
+def _effect_on(prop):
+    return bool(getattr(_scene(FreeCAD.ActiveDocument), prop, False))
+
+
+def _show_state(command_name, state):
+    """Show a state on a command's toolbar button and menu entry.
+
+    The state belongs to the active document and can also change from the
+    property editor, the scene panel, undo or another document becoming
+    active: the buttons are brought in line every time FreeCAD refreshes
+    its commands (IsActive), not only when they are clicked."""
+    try:
+        import FreeCADGui
+        for action in FreeCADGui.Command.get(command_name).getAction():
+            if action.isCheckable() and action.isChecked() != state:
+                blocked = action.blockSignals(True)
+                action.setChecked(state)
+                action.blockSignals(blocked)
+    except Exception:
+        pass
+
+
+class _EffectToggle:
+    """Checkable command: checked = the effect is on in the active document."""
     toolbarName = TOOLBAR
+    prop = None
+
+    def resources(self, text, tip, icon):
+        return {'MenuText': text, 'ToolTip': tip, 'Pixmap': iconPath(icon),
+                'Checkable': _effect_on(self.prop)}
+
+    def IsActive(self):
+        active = FreeCAD.ActiveDocument is not None
+        _show_state(self.commandName, active and _effect_on(self.prop))
+        return active
+
+
+class ToggleShadowsCommand(_EffectToggle):
     commandName = 'ShowRoom_ToggleShadows'
+    prop = 'Shadows'
 
     def GetResources(self):
-        return {'MenuText': "Toggle shadows",
-                'ToolTip': "Switch real-time shadows on or off in the 3D views of this document.\n"
-                           "Shadows are cast by the directional and spot lights with CastShadows "
-                           "enabled; the settings are in the scene configuration",
-                'Pixmap': iconPath('ToggleShadows.svg')}
+        return self.resources(
+            "Toggle shadows",
+            "Switch real-time shadows on or off in the 3D views of this document.\n"
+            "Shadows are cast by the directional and spot lights with CastShadows "
+            "enabled; the settings are in the scene configuration",
+            'ToggleShadows.svg')
 
-    def Activated(self):
+    def Activated(self, checked=None):
         doc = FreeCAD.ActiveDocument
         inTransaction(doc, "Toggle shadows", lambda: toggleShadows(doc))
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
+        _show_state(self.commandName, _effect_on(self.prop))
 
 
-class ToggleAmbientOcclusionCommand:
-    toolbarName = TOOLBAR
+class ToggleAmbientOcclusionCommand(_EffectToggle):
     commandName = 'ShowRoom_ToggleAmbientOcclusion'
+    prop = 'AmbientOcclusion'
 
     def GetResources(self):
-        return {'MenuText': "Toggle ambient occlusion",
-                'ToolTip': "Switch screen space ambient occlusion on or off in the 3D views of "
-                           "this document: creases, holes and contact areas get darker.\n"
-                           "The settings are in the scene configuration",
-                'Pixmap': iconPath('ToggleAmbientOcclusion.svg')}
+        return self.resources(
+            "Toggle ambient occlusion",
+            "Switch screen space ambient occlusion on or off in the 3D views of "
+            "this document: creases, holes and contact areas get darker.\n"
+            "The settings are in the scene configuration",
+            'ToggleAmbientOcclusion.svg')
 
-    def Activated(self):
+    def Activated(self, checked=None):
         doc = FreeCAD.ActiveDocument
         inTransaction(doc, "Toggle ambient occlusion", lambda: toggleAmbientOcclusion(doc))
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
+        _show_state(self.commandName, _effect_on(self.prop))
 
 
 def toggleShadowCatcher(doc):
@@ -88,23 +137,22 @@ def toggleShadowCatcher(doc):
     cfg.ShadowCatcher = not cfg.ShadowCatcher
 
 
-class ToggleShadowCatcherCommand:
-    toolbarName = TOOLBAR
+class ToggleShadowCatcherCommand(_EffectToggle):
     commandName = 'ShowRoom_ToggleShadowCatcher'
+    prop = 'ShadowCatcher'
 
     def GetResources(self):
-        return {'MenuText': "Toggle shadow catcher",
-                'ToolTip': "Show the soft shadow of the model on an invisible ground, at the "
-                           "lowest point of the scene.\nIt follows the first light that casts "
-                           "shadows and costs nothing while navigating",
-                'Pixmap': iconPath('ToggleShadowCatcher.svg')}
+        return self.resources(
+            "Toggle shadow catcher",
+            "Show the soft shadow of the model on an invisible ground, at the "
+            "lowest point of the scene.\nIt follows the first light that casts "
+            "shadows and costs nothing while navigating",
+            'ToggleShadowCatcher.svg')
 
-    def Activated(self):
+    def Activated(self, checked=None):
         doc = FreeCAD.ActiveDocument
         inTransaction(doc, "Toggle shadow catcher", lambda: toggleShadowCatcher(doc))
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
+        _show_state(self.commandName, _effect_on(self.prop))
 
 
 class TurntableCommand:
@@ -116,23 +164,28 @@ class TurntableCommand:
                 'ToolTip': "Start or stop a slow rotation of the view around the model, with "
                            "the effects kept on. Handy for screen recordings.\nThe speed is "
                            "TurntablePeriod in the scene configuration",
-                'Pixmap': iconPath('Turntable.svg')}
+                'Pixmap': iconPath('Turntable.svg'),
+                'Checkable': False}
 
-    def Activated(self):
+    def Activated(self, checked=None):
         import FreeCADGui
         from SceneFX import turntable
         from Utils import view_utils
         if turntable.is_running():
             turntable.stop()
-            return
-        doc = FreeCAD.ActiveDocument
-        view = FreeCADGui.ActiveDocument.ActiveView
-        if not hasattr(view, 'getCameraNode'):
-            view = view_utils.first_view(doc)       # the active tab is not a 3D view
-        if view is not None:
-            turntable.start(view, doc)
+        else:
+            doc = FreeCAD.ActiveDocument
+            view = FreeCADGui.ActiveDocument.ActiveView
+            if not hasattr(view, 'getCameraNode'):
+                view = view_utils.first_view(doc)       # the active tab is not a 3D view
+            if view is not None:
+                turntable.start(view, doc)
+        _show_state(self.commandName, turntable.is_running())
 
     def IsActive(self):
+        from SceneFX import turntable
+        # it also stops by itself, when its view or document is closed
+        _show_state(self.commandName, turntable.is_running())
         return FreeCAD.ActiveDocument is not None
 
 

@@ -508,6 +508,8 @@ class _DocumentObserver:
     def slotChangedObject(self, obj, prop):
         if prop in ('Group', 'LinkedObject', 'ElementList'):
             view_utils.forget_copies()  # regrouped: the AO copy is searched again
+        if prop == 'Placement' and _dragging_assembly():
+            navigation.parts_moving()
         # the model moved or changed: the shadow maps follow it
         if prop in ('Shape', 'Placement', 'Visibility', 'Mesh', 'Points'):
             try:
@@ -517,6 +519,19 @@ class _DocumentObserver:
                     schedule_sync(doc)
             except Exception:
                 pass
+
+
+def _dragging_assembly():
+    """An assembly is being edited: its parts can be dragged."""
+    try:
+        import FreeCADGui
+        gdoc = FreeCADGui.ActiveDocument
+        vp = gdoc.getInEdit() if gdoc is not None else None
+        # the view provider of an assembly has no Object attribute: go by its type
+        return vp is not None and 'ViewProviderAssembly' in (
+            getattr(vp, 'TypeId', '') + type(vp).__name__)
+    except Exception:
+        return False
 
 
 def _ensure_hooks():
