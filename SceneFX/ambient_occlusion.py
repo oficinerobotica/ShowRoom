@@ -2,14 +2,19 @@
 # Copyright (c) 2025-2026 OficineRobotica
 """Screen space ambient occlusion for the 3D view, built from stock Coin nodes.
 
-Three passes, all driven by Coin (no direct OpenGL calls):
+Five passes, all driven by Coin (no direct OpenGL calls):
 
 1. *depth*  -- the scene is rendered into a floating point texture with a
    shader that writes the eye space depth of every pixel;
 2. *occlusion* -- a full screen quad computes the occlusion from that depth
-   texture ("Scalable Ambient Obscurance" sampling, McGuire et al. 2012);
-3. *composite* -- a full screen quad at the end of the normal scene blurs the
-   occlusion (depth aware) and darkens the picture with it.
+   texture ("Scalable Ambient Obscurance" sampling, McGuire et al. 2012),
+   and keeps the surface normal and depth next to it;
+3. and 4. *blur* -- across, then down: a 9 tap blur that only mixes pixels
+   of the same surface (same plane, same orientation), so the noise of the
+   few samples goes away without the occlusion bleeding over edges;
+5. *composite* -- a full screen quad at the end of the normal scene scales
+   the occlusion up to the size of the view (depth aware) and darkens the
+   picture with it.
 
 The quads are emitted directly in clip space, and the fragment shaders read
 the projection of the view's own camera from ``gl_ProjectionMatrix``, so the
@@ -99,10 +104,11 @@ vec3 positionAt(vec2 uv, out float valid) {
     return vec3(xe, ye, ze);
 }
 
+// output: visibility, eye space normal x and y, eye depth (0 = background)
 void main() {
     float valid;
     vec3 C = positionAt(dt_uv, valid);
-    if (valid < 0.5) { gl_FragColor = vec4(1.0); return; }
+    if (valid < 0.5) { gl_FragColor = vec4(1.0, 0.0, 0.0, 0.0); return; }
 
     // surface normal from the depth neighbours, taking on each axis the side
     // with the smaller depth step so that silhouettes do not bend it
@@ -123,7 +129,10 @@ void main() {
     // for the few samples taken: shrink the radius instead (limit: 8%% of the view).
     float scale = min(1.0, 0.08 / max(ruv.x, ruv.y));
     ruv *= scale;
-    if (max(ruv.x / dt_texel.x, ruv.y / dt_texel.y) < 1.5) { gl_FragColor = vec4(1.0); return; }
+    if (max(ruv.x / dt_texel.x, ruv.y / dt_texel.y) < 1.5) {
+        gl_FragColor = vec4(1.0, n.x, n.y, -C.z);
+        return;
+    }
 
     float R2 = dt_radius * dt_radius * scale * scale;
     float bias = 0.02 * dt_radius * scale + 0.0005 * abs(C.z);
@@ -147,12 +156,73 @@ void main() {
     // sum has the dimension length^5: dividing by radius^5 makes the result independent of the model size
     float occlusion = sum * 2.0 * sqrt(R2) / (R2 * R2 * R2 * float(DT_SAMPLES));
     float visibility = clamp(1.0 - dt_intensity * occlusion, 0.0, 1.0);
-    gl_FragColor = vec4(visibility, visibility, visibility, 1.0);
+    gl_FragColor = vec4(visibility, n.x, n.y, -C.z);
+}
+"""
+
+BLUR_FRAGMENT = """#version 120
+uniform sampler2D dt_aoTex;   // visibility, normal x and y, eye depth (0 = background)
+uniform vec2 dt_step;         // one texel along the direction of the blur, in uv
+uniform vec2 dt_aoTexel;      // size of a texel in uv
+uniform float dt_radius;      // world units
+varying vec2 dt_uv;
+
+vec3 eyeAt(vec2 uv, float depth) {
+    float ze = -depth;
+    float wc = gl_ProjectionMatrix[2][3] * ze + gl_ProjectionMatrix[3][3];
+    vec2 ndc = uv * 2.0 - 1.0;
+    float xe = (ndc.x * wc - gl_ProjectionMatrix[2][0] * ze - gl_ProjectionMatrix[3][0]) / gl_ProjectionMatrix[0][0];
+    float ye = (ndc.y * wc - gl_ProjectionMatrix[2][1] * ze - gl_ProjectionMatrix[3][1]) / gl_ProjectionMatrix[1][1];
+    return vec3(xe, ye, ze);
+}
+
+vec3 normalOf(vec4 s) {
+    return vec3(s.g, s.b, sqrt(max(0.0, 1.0 - s.g * s.g - s.b * s.b)));
+}
+
+void main() {
+    // texel centres only: a filtered read would mix two surfaces at an edge
+    vec2 lo = 0.5 * dt_aoTexel;
+    vec2 uv0 = clamp((floor(dt_uv / dt_aoTexel + 0.01) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
+    vec4 c = texture2D(dt_aoTex, uv0);
+    if (c.a <= 0.0) { gl_FragColor = c; return; }
+    vec3 nc = normalOf(c);
+    vec3 C = eyeAt(uv0, c.a);
+    // how far off the plane of this pixel a neighbour may be and still count
+    // as the same surface (the depth is a half float: allow for its precision)
+    float tolerance = 0.1 * dt_radius + 0.003 * c.a;
+    float sum = c.r;
+    float weight = 1.0;
+    // a pixel with no neighbour on its own surface (a face one or two pixels
+    // wide, whose normal is unreliable): mix by depth only, as before
+    float looseSum = c.r;
+    float looseWeight = 1.0;
+    for (int i = 1; i <= 4; i++) {
+        float g = exp(-float(i * i) / 10.0);
+        for (int side = -1; side <= 1; side += 2) {
+            vec2 uv = clamp(uv0 + float(i * side) * dt_step, lo, 1.0 - lo);
+            vec4 s = texture2D(dt_aoTex, uv);
+            float valid = step(1e-6, s.a);
+            float plane = abs(dot(eyeAt(uv, s.a) - C, nc));
+            float facing = max(dot(normalOf(s), nc), 0.0);
+            facing *= facing;
+            facing *= facing;
+            float w = valid * g * max(0.0, 1.0 - plane / tolerance) * facing * facing;
+            sum += w * s.r;
+            weight += w;
+            float wl = valid * g * max(0.0, 1.0 - abs(s.a - c.a) / dt_radius);
+            looseSum += wl * s.r;
+            looseWeight += wl;
+        }
+    }
+    float strict = clamp(weight - 1.0, 0.0, 1.0);
+    float visibility = mix(looseSum / looseWeight, sum / weight, strict);
+    gl_FragColor = vec4(visibility, c.g, c.b, c.a);
 }
 """
 
 COMPOSITE_FRAGMENT = """#version 120
-uniform sampler2D dt_aoTex;
+uniform sampler2D dt_aoTex;     // blurred: visibility, normal x and y, eye depth
 uniform sampler2D dt_depthTex;
 uniform vec2 dt_aoTexel;
 uniform float dt_radius;
@@ -161,16 +231,23 @@ varying vec2 dt_uv;
 void main() {
     vec4 center = texture2D(dt_depthTex, dt_uv);
     if (center.a < 0.5) discard;
+    // the occlusion is already smooth: scale it up from the four nearest
+    // texels, leaving out those of another surface (depth too different)
+    vec2 t = dt_uv / dt_aoTexel - 0.5;
+    vec2 base = floor(t);
+    vec2 f = t - base;
+    vec2 lo = 0.5 * dt_aoTexel;
     float sum = 0.0;
     float weight = 0.0;
-    for (int x = -2; x < 2; x++) {
-        for (int y = -2; y < 2; y++) {
-            vec2 uv = dt_uv + (vec2(float(x), float(y)) + 0.5) * dt_aoTexel;
-            vec4 d = texture2D(dt_depthTex, uv);
-            float w = d.a * max(0.0, 1.0 - abs(d.r - center.r) / dt_radius) + 1e-4;
+    for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < 2; i++) {
             // stay inside the texture: its border reads as "fully occluded"
-            vec2 inside = clamp(uv, 0.5 * dt_aoTexel, 1.0 - 0.5 * dt_aoTexel);
-            sum += w * texture2D(dt_aoTex, inside).r;
+            vec2 uv = clamp((base + vec2(float(i), float(j)) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
+            vec4 s = texture2D(dt_aoTex, uv);
+            float bilinear = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+            float w = (bilinear + 1e-3) * step(1e-6, s.a)
+                      * max(0.0, 1.0 - abs(s.a - center.r) / dt_radius) + 1e-5;
+            sum += w * s.r;
             weight += w;
         }
     }
@@ -193,8 +270,8 @@ def signature(width, height, camera, scene, quality):
     The radius and the intensity are not in it: they are shader parameters,
     changed in place by ``update`` (a rebuild means new off-screen buffers and
     shaders compiled again: a hitch, every time the automatic radius moved)."""
-    return '%dx%d|%x|%x|%s' % (width, height, view_utils.node_address(camera),
-                               view_utils.node_address(scene), quality)
+    return 'v2|%dx%d|%x|%x|%s' % (width, height, view_utils.node_address(camera),
+                                  view_utils.node_address(scene), quality)
 
 
 def update(root, radius, intensity):
@@ -319,6 +396,24 @@ def _unit(index):
     return unit
 
 
+def _blur(width, height, camera, source, step, radius):
+    """One direction of the blur, as a texture of the same size as ``source``.
+    The camera is there only to load its projection matrix."""
+    scene = coin.SoSeparator()
+    scene.addChild(_no_transparency())  # alpha is the depth: see the occlusion pass
+    scene.addChild(camera)
+    scene.addChild(_unit(0))
+    scene.addChild(source)
+    scene.addChild(_depth(False))       # only after the texture: see _depth()
+    scene.addChild(_program(QUAD_VERTEX, BLUR_FRAGMENT,
+                            [_sampler('dt_aoTex', 0),
+                             _vec2('dt_step', step[0], step[1]),
+                             _vec2('dt_aoTexel', 1.0 / width, 1.0 / height),
+                             radius]))
+    scene.addChild(_quad())
+    return _texture(width, height, coin.SoSceneTexture2.RGBA16F, scene)
+
+
 def build(width, height, camera, scene, radius, intensity, quality):
     """Node tree of the effect, to be added right after the scene in the view."""
     samples, ao_scale, turns = QUALITY.get(quality, QUALITY['Medium'])
@@ -343,6 +438,9 @@ def build(width, height, camera, scene, radius, intensity, quality):
 
     # pass 2: occlusion.  The camera is there only to load its projection matrix.
     ao_scene = coin.SoSeparator()
+    # no blending: the alpha channel carries the depth, not a coverage (the
+    # composite has blending on, and the passes it triggers would inherit it)
+    ao_scene.addChild(_no_transparency())
     ao_scene.addChild(camera)
     ao_scene.addChild(_unit(0))
     ao_scene.addChild(depth_tex)
@@ -359,7 +457,14 @@ def build(width, height, camera, scene, radius, intensity, quality):
                                 radius_ao,
                                 intensity_ao]))
     ao_scene.addChild(_quad())
-    ao_tex = _texture(ao_w, ao_h, coin.SoSceneTexture2.RGBA8, ao_scene)
+    # half floats: the normal and the depth travel along with the occlusion
+    ao_tex = _texture(ao_w, ao_h, coin.SoSceneTexture2.RGBA16F, ao_scene)
+
+    # passes 3 and 4: blur across, then down
+    radius_x = _named(_float('dt_radius', radius), 'Radius')
+    radius_y = _named(_float('dt_radius', radius), 'Radius')
+    across = _blur(ao_w, ao_h, camera, ao_tex, (1.0 / ao_w, 0.0), radius_x)
+    blurred = _blur(ao_w, ao_h, camera, across, (0.0, 1.0 / ao_h), radius_y)
 
     # pass 3: composite over the picture
     root = coin.SoAnnotation()          # drawn in the end-of-frame phase, see above
@@ -373,7 +478,7 @@ def build(width, height, camera, scene, radius, intensity, quality):
     root.addChild(info)
     params = coin.SoGroup()             # not drawn: only there to be found by name
     params.setName(PARAMS_NAME)
-    for node in (radius_ao, intensity_ao, radius_composite):
+    for node in (radius_ao, intensity_ao, radius_x, radius_y, radius_composite):
         params.addChild(node)
     root.addChild(params)
 
@@ -405,7 +510,7 @@ def build(width, height, camera, scene, radius, intensity, quality):
     body.addChild(_unit(1))
     body.addChild(depth_tex)
     body.addChild(_unit(0))
-    body.addChild(ao_tex)
+    body.addChild(blurred)
     body.addChild(_depth(False))        # only after the textures: see _depth()
     body.addChild(_program(QUAD_VERTEX, COMPOSITE_FRAGMENT,
                            [_sampler('dt_aoTex', 0),
