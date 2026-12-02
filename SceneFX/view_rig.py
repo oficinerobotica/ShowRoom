@@ -279,9 +279,10 @@ def _sync_ao(parts, settings, doc, mirrors):
     shrink = min(1.0, float(ambient_occlusion.MAX_TEXTURE) / max(width, height))
     wanted_signature = ambient_occlusion.signature(
         max(int(width * shrink), 8), max(int(height * shrink), 8), camera, mirrors.ao,
-        radius, settings.ao_intensity, settings.ao_quality)
+        settings.ao_quality)
     if existing is not None:
         if ambient_occlusion.current_signature(existing) == wanted_signature:
+            ambient_occlusion.update(existing, radius, settings.ao_intensity)
             return
         outer.removeChild(existing)
     outer.addChild(ambient_occlusion.build(width, height, camera, mirrors.ao, radius,

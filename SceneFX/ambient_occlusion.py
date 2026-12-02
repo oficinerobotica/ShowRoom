@@ -41,6 +41,7 @@ from Utils import view_utils
 
 ROOT_NAME = 'DisplayToolsAO'
 SWITCH_NAME = ROOT_NAME + 'Switch'
+PARAMS_NAME = ROOT_NAME + 'Params'
 
 # quality -> (samples, occlusion texture scale, spiral turns)
 QUALITY = {'Low': (8, 0.5, 5), 'Medium': (14, 0.5, 7), 'High': (22, 1.0, 11)}
@@ -186,11 +187,27 @@ def available():
                 'SoTextureUnit', 'SoDepthBuffer', 'SoTransparencyType'))
 
 
-def signature(width, height, camera, scene, radius, intensity, quality):
-    """Everything the node tree depends on; a different signature means "rebuild"."""
-    return '%dx%d|%x|%x|%.6g|%.4g|%s' % (width, height, view_utils.node_address(camera),
-                                          view_utils.node_address(scene),
-                                          radius, intensity, quality)
+def signature(width, height, camera, scene, quality):
+    """Everything the node tree depends on; a different signature means "rebuild".
+
+    The radius and the intensity are not in it: they are shader parameters,
+    changed in place by ``update`` (a rebuild means new off-screen buffers and
+    shaders compiled again: a hitch, every time the automatic radius moved)."""
+    return '%dx%d|%x|%x|%s' % (width, height, view_utils.node_address(camera),
+                               view_utils.node_address(scene), quality)
+
+
+def update(root, radius, intensity):
+    """Give an existing effect a new radius and intensity, without rebuilding it."""
+    params = view_utils.find_child(root, PARAMS_NAME)
+    if params is None:
+        return
+    values = {ROOT_NAME + 'Radius': float(radius), ROOT_NAME + 'Intensity': float(intensity)}
+    for i in range(params.getNumChildren()):
+        node = params.getChild(i)
+        value = values.get(node.getName().getString())
+        if value is not None and abs(node.value.getValue() - value) > 1e-9 * max(1.0, abs(value)):
+            node.value = value
 
 
 def current_signature(root):
@@ -211,6 +228,11 @@ def _program(vertex, fragment, parameters):
     program.shaderObject.set1Value(0, vs)
     program.shaderObject.set1Value(1, fs)
     return program
+
+
+def _named(node, suffix):
+    node.setName(ROOT_NAME + suffix)
+    return node
 
 
 def _float(name, value):
@@ -325,12 +347,17 @@ def build(width, height, camera, scene, radius, intensity, quality):
     ao_scene.addChild(_unit(0))
     ao_scene.addChild(depth_tex)
     ao_scene.addChild(_depth(False))    # only after the texture: see _depth()
+    # radius and intensity: named, and also kept under the root (PARAMS_NAME)
+    # so that update() finds them again
+    radius_ao = _named(_float('dt_radius', radius), 'Radius')
+    intensity_ao = _named(_float('dt_intensity', intensity), 'Intensity')
+    radius_composite = _named(_float('dt_radius', radius), 'Radius')
     ao_scene.addChild(_program(QUAD_VERTEX,
                                OCCLUSION_FRAGMENT % {'samples': samples, 'turns': turns},
                                [_sampler('dt_depthTex', 0),
                                 _vec2('dt_texel', 1.0 / width, 1.0 / height),
-                                _float('dt_radius', radius),
-                                _float('dt_intensity', intensity)]))
+                                radius_ao,
+                                intensity_ao]))
     ao_scene.addChild(_quad())
     ao_tex = _texture(ao_w, ao_h, coin.SoSceneTexture2.RGBA8, ao_scene)
 
@@ -342,8 +369,13 @@ def build(width, height, camera, scene, radius, intensity, quality):
 
     info = coin.SoInfo()
     info.setName(ROOT_NAME + 'Info')
-    info.string = signature(width, height, camera, scene, radius, intensity, quality)
+    info.string = signature(width, height, camera, scene, quality)
     root.addChild(info)
+    params = coin.SoGroup()             # not drawn: only there to be found by name
+    params.setName(PARAMS_NAME)
+    for node in (radius_ao, intensity_ao, radius_composite):
+        params.addChild(node)
+    root.addChild(params)
 
     # switched off while the view is navigated, see navigation.py
     switch = coin.SoSwitch()
@@ -379,6 +411,6 @@ def build(width, height, camera, scene, radius, intensity, quality):
                            [_sampler('dt_aoTex', 0),
                             _sampler('dt_depthTex', 1),
                             _vec2('dt_aoTexel', 1.0 / ao_w, 1.0 / ao_h),
-                            _float('dt_radius', radius)]))
+                            radius_composite]))
     body.addChild(_quad())
     return root
