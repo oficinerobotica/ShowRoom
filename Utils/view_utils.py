@@ -7,6 +7,8 @@ view providers are attached while documents are being loaded, when the active
 document may be another one (or none at all) and the active view may not be a
 3D view (TechDraw page, spreadsheet, ...).
 """
+import math
+
 import FreeCAD
 from pivy import coin
 
@@ -351,6 +353,11 @@ def forget_copies():
     _seen.clear()
 
 
+def generation():
+    """Bumped whenever the document changed in a way ``forget_copies`` is told about."""
+    return _generation
+
+
 def _search(root, switches, annotations=False):
     """The switches of ``switches`` (and the annotations, if asked) under ``root``
     and the groups above them."""
@@ -467,6 +474,39 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
 
     collect(parts.selection)
     return nodes
+
+
+def part_sizes(view, doc=None, limit=500):
+    """Diagonals of the faces of every part of the model shown by the view (one
+    value per face set: a solid, a mesh...), where the part really is drawn, so
+    the parts inside an assembly or a link count one by one.  Like
+    ``scene_bound_box``, the lights and grids of this workbench are left out.
+    At most ``limit`` parts are measured, spread over the model."""
+    w, h = viewport_size(view)
+    region = coin.SbViewportRegion(max(w, 1), max(h, 1))
+    sizes = []
+    for node in geometry_nodes(view, doc):
+        search = coin.SoSearchAction()
+        search.setType(coin.SoIndexedFaceSet.getClassTypeId())
+        search.setInterest(coin.SoSearchAction.ALL)
+        search.apply(node)
+        paths = search.getPaths()       # read while the search is alive
+        count = paths.getLength()
+        step = max(1, count // max(limit - len(sizes), 1))
+        for i in range(0, count, step):
+            action = coin.SoGetBoundingBoxAction(region)
+            action.apply(paths[i])
+            box = action.getBoundingBox()
+            if box.isEmpty():
+                continue
+            lo = box.getMin()
+            hi = box.getMax()
+            size = math.sqrt(sum((hi[k] - lo[k]) ** 2 for k in range(3)))
+            if math.isfinite(size) and 0 < size < 1e30:
+                sizes.append(size)
+        if len(sizes) >= limit:
+            break
+    return sizes
 
 
 def scene_bound_box(view, doc=None):

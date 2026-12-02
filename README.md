@@ -150,7 +150,7 @@ makes shapes much easier to read.
 | --- | --- |
 | `AmbientOcclusion` | on / off |
 | `AOIntensity` | strength of the darkening |
-| `AORadius` | distance within which surfaces occlude each other; 0 = automatic (6 % of the size of the scene) |
+| `AORadius` | distance within which surfaces occlude each other; 0 = automatic (6 % of the size of the model, measured from both the whole model and its typical part) |
 | `AOQuality` | Low / Medium / High: samples per pixel and resolution (new scenes: High) |
 
 ### Appearance and textures

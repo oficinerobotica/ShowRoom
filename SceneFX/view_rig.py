@@ -132,6 +132,9 @@ def _forget_closed_documents():
             for group in (mirrors.ao, mirrors.casters):
                 group.removeAllChildren()
             mirrors.caster_scene.removeAllChildren()
+    for name in list(_radius_cache):
+        if name not in open_names:
+            del _radius_cache[name]
 
 
 _boxes = {}     # document name -> last bound box measured outside a feature panel
@@ -242,16 +245,39 @@ def _sync_shadows(parts, settings, nodes, mirrors, doc):
 
 
 # ---------------------------------------------------------- ambient occlusion
+_radius_cache = {}      # document name -> ((model box, generation), radius)
+
+
 def _auto_ao_radius(view, doc):
+    """6 % of the size of the model, where the size is the geometric mean of the
+    diagonal of the whole model and of the diagonal of a typical part (the
+    median of its parts).  For a single part this is 6 % of its diagonal, as it
+    always was; for an assembly, or parts spread out over the scene, the radius
+    follows the size of the parts instead of the space between them, so a floor
+    next to tall walls (the teeth of a ring gear) is no longer darkened far out.
+
+    Measuring the parts walks the model: done again only when the model box or
+    the document changed (polled every WATCH_INTERVAL_MS)."""
     box = model_box(view, doc)
     if box is None:
         return 0.0
     diagonal = ((box[3] - box[0]) ** 2 + (box[4] - box[1]) ** 2 + (box[5] - box[2]) ** 2) ** 0.5
-    radius = 0.06 * diagonal
-    if radius <= 0:
+    if diagonal <= 0:
         return 0.0
-    # two significant digits: small model edits must not rebuild the effect
-    return float('%.1e' % radius)
+    key = (box, view_utils.generation())
+    cached = _radius_cache.get(doc.Name)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    size = diagonal
+    sizes = sorted(view_utils.part_sizes(view, doc))
+    if sizes:
+        typical = min(sizes[len(sizes) // 2], diagonal)
+        size = math.sqrt(diagonal * typical)
+    radius = 0.06 * size
+    # two significant digits: small model edits must not touch the effect
+    radius = float('%.1e' % radius) if radius > 0 else 0.0
+    _radius_cache[doc.Name] = (key, radius)
+    return radius
 
 
 def _sync_ao(parts, settings, doc, mirrors):
