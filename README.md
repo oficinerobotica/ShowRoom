@@ -174,24 +174,42 @@ one task panel; changes show right away, OK keeps them, Cancel puts everything b
   (`Stone.jpg` + `Stone_normal.png`; also `_nrm`, `_nor_gl`, `_bump`, `_height`, `_disp`, and
   texture pack names such as `brick_diff_2k.jpg` + `brick_nor_gl_2k.png`). Normal maps and grey
   height maps both work; the *Relief* slider makes it flatter or stronger. Relief maps are not
-  listed in the gallery. `tools/make_normal_map.py Photo.jpg` makes one from a photo.
+  listed in the gallery. *Generate relief* makes one from the brightness of the image, and
+  `tools/make_normal_map.py Photo.jpg` does the same outside FreeCAD. The relief is baked into
+  the image and lit from a fixed side: it does not follow the lights of the scene.
+* **Body / Faces / Clear** at the top of the panel: in *Faces* mode single faces get their own
+  image, tile size, rotation and relief, or, without an image, their own color, transparency
+  and shininess. Click adds a face, Ctrl+click takes it away, a click in the empty space loses
+  nothing; the picked faces are shown by an outline and *Clear* lets them all go. Faces of
+  linked parts can be picked too; *None* in the gallery gives faces back to the body's texture.
+* **Stretch over the face** (*Faces* mode): one image, such as a label or a photo, laid once
+  over the face instead of repeated. In *Advanced*, width, height and position in mm from the
+  middle of the face; the height follows the proportions of the image unless set, and what
+  goes past the edge of the face is cut. On a cylinder the image goes round it like a label.
+* **Advanced**: image quality and largest image side, for all textures (larger images look
+  sharper and use more graphics memory).
 
-The texture image is copied into the document, so the file can be moved or shared. The object
-gets three properties:
+An image is stored once in the document, however many objects or faces use it, in the hidden
+object *ShowRoom textures*; ShowRoom's own textures are not stored, only their name. So the
+file can be moved or shared. Images nobody uses are removed when the Appearance panel is closed
+with OK. The object gets these properties:
 
 | Property | Meaning |
 | --- | --- |
-| `TextureImage` | the image |
+| `TextureImageRef` | where the image is: `stock:` a ShowRoom texture, `lib:` an image stored in the document |
 | `TextureScale` | size of one repetition of the image, in mm |
 | `TextureRotation` | rotation of the image on the faces |
+| `TextureReliefStrength` | strength of the relief in percent, when there is a relief map |
+
+Faces with their own texture are kept in the *Texture faces* group of properties.
 
 The image is laid with a box projection: every face takes it from the axis it faces most, at
 real size, with no unwrapping. That suits materials; on round shapes a seam shows where the
 projection changes side. Selecting a PartDesign feature textures its Body, and the texture
 follows the Tip. Textures show in the *Flat Lines* and *Shaded* modes, replace the object's
-own color and transparency, are one per object (not per face) and do not apply to meshes yet.
-They work with shadows, the shadow catcher and ambient occlusion, and come back when a
-document is opened even before the workbench is activated.
+own color and transparency and do not apply to meshes yet. They work with shadows, the shadow
+catcher and ambient occlusion, and come back when a document is opened even before the
+workbench is activated.
 
 ### Turntable
 

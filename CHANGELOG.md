@@ -1,5 +1,59 @@
 # Changelog
 
+## ShowRoom 1.4.0
+
+New
+- Four new textures: Porcelain Tiles, Rustic Tiles, Herringbone Parquet and Steel Grating
+  (a PNG whose openings are see-through).
+- Relief for textures: a normal or height map next to the image is found by its name
+  (Stone_normal.png for Stone.jpg; also _nrm, _nor_gl, _bump, _height, _disp) and baked
+  into the image. Relief slider from 0 to 200 %, and a "Generate relief" button that makes
+  one from the brightness of the image. The relief is lit from a fixed side; it does not
+  follow the lights of the scene.
+- Textures and colours on single faces. Body / Faces / Clear at the top of the Appearance
+  panel; in Faces mode each face can have its own image, tile size, rotation and relief,
+  and faces without an image their own colour, transparency and shininess. The picked faces
+  are shown by an outline: click adds, Ctrl+click takes away, a click in the empty space
+  loses nothing. Faces of linked parts can be picked too. Face names follow the shape as it
+  changes, like a sketch attached to a face.
+- Stretch over the face (Faces mode): one image, such as a label or a photo, laid once over a
+  face instead of repeated. Width, height and position in mm from the middle of the face; the
+  height follows the proportions of the image unless set. What goes past the edge of the
+  face is cut. On a cylinder the image goes round it like a label.
+- Advanced section in the Appearance panel: image quality and largest image side, for all
+  textures.
+
+Changed
+- Smaller files: an image used by several objects or faces is stored once in the document
+  (hidden object "ShowRoom textures"); ShowRoom's own textures are not stored, only their
+  name; relief maps are stored as JPEG, at most 2048 px. Older documents are converted when
+  opened. Images nobody uses are removed when the Appearance panel is closed with OK.
+- Shininess slider from matte to glossy in even steps; it also sets the strength of the
+  highlight (specular colour).
+- Textures are drawn at full quality: labels and photos are no longer pixelated.
+- Effects toolbar: the shadow, shadow catcher, ambient occlusion and turntable buttons show
+  whether the effect is on (#8).
+- Dragging the parts of an assembly counts as navigating: ambient occlusion pauses as set
+  in "While navigating" and comes back a moment after the parts stop; shadows and the
+  shadow catcher follow once at the end of the move instead of at every step.
+- Ambient occlusion: a new radius or intensity, also the automatic radius changing as parts
+  move, no longer rebuilds the effect.
+- Lighter checks in the background while the view moves (scene settings, task panels).
+
+Fixed
+- Crash while dragging the parts of an assembly, or opening a file with an assembly, with
+  the shadow catcher or real-time shadows on (#5).
+- Objects made only of lines, such as the sun diagram of the Solar workbench, cast shadows
+  (#7).
+- With real-time shadows on, the light gizmo and the ground shadow of the shadow catcher
+  disappeared in files with an assembly (elements FreeCAD always draws on top, such as the
+  lock of a grounded joint, are now left out of the shadow maps).
+- Ambient occlusion: a transparent part inside a Part, an assembly or a link took the whole
+  container out of the ambient occlusion; now only the transparent part is left out.
+  Hovering faces of large models was slow with ambient occlusion and a transparent object.
+- The selection and preselection colour shows over textured faces, also on parts of
+  assemblies and links.
+
 ## ShowRoom 1.3.1
 
 Fixed
