@@ -14,6 +14,8 @@ other CAD programs).
   live.
 * Pausing only flips a switch (ambient occlusion) and the ``isActive`` flag of
   the shadow group: nothing is rebuilt, so resuming is instant.
+* Dragging the parts of an assembly redraws every frame just like orbiting:
+  the effects pause the same way while the parts move (``parts_moving``).
 """
 from pivy import coin
 
@@ -95,7 +97,9 @@ class _ViewState:
 
     def apply(self):
         """Put the effect nodes in the state ``paused`` and ``mode`` call for."""
-        ao_on = not (self.paused and self.mode in (MODE_NO_AO, MODE_NONE))
+        # parts of an assembly being dragged count as navigation for the occlusion
+        moving = self.paused or (_moving and self.mode != MODE_FULL and _hold == 0)
+        ao_on = not (moving and self.mode in (MODE_NO_AO, MODE_NONE))
         shadows_on = not (self.paused and self.mode == MODE_NONE) and not _editing \
             and not _moving
         if self.ao_switch is not None:
@@ -184,7 +188,8 @@ _move_timer = None
 def parts_moving():
     """Parts of an assembly being edited moved: shadows off until they stop for a
     moment.  Coin's shadow pass crashes while the Assembly workbench drags a part
-    (FreeCAD 1.1); only the ``isActive`` flag changes, so they come back at once."""
+    (FreeCAD 1.1); only the ``isActive`` flag changes, so they come back at once.
+    The ambient occlusion pauses too, as the "while navigating" setting says."""
     global _moving, _move_timer
     if _move_timer is None:
         import FreeCADGui
@@ -204,6 +209,30 @@ def _parts_stopped():
     _moving = False
     for state in _states.values():
         state.apply()
+    for callback in list(_on_parts_stopped):
+        try:
+            callback()
+        except Exception:
+            pass
+
+
+_on_parts_stopped = []      # called once the parts stop (view_rig: sync the effects)
+
+
+def on_parts_stopped(callback):
+    if callback not in _on_parts_stopped:
+        _on_parts_stopped.append(callback)
+
+
+def moving():
+    """Parts of an assembly are being dragged right now."""
+    return _moving
+
+
+def busy():
+    """Something redraws every frame now (parts dragged, a view navigated with
+    its effects paused): the periodic checks of view_rig can wait."""
+    return _moving or any(state.paused for state in _states.values())
 
 
 def hold(on):

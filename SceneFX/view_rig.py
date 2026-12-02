@@ -102,20 +102,25 @@ class _Mirrors:
         self.caster_scene.ref()
 
 
-def mirrors_of(doc, view):
+def mirrors_of(doc, view, casters=True):
     """The mirror groups of ``doc``, brought up to date from ``view``.
 
     Transparent objects stay out of the ambient occlusion pass: it draws the
     model opaque, so a see-through object would keep its occlusion (and darken
-    what is behind it) whatever its transparency."""
+    what is behind it) whatever its transparency.
+
+    ``casters=False`` leaves the shadow casters as they are: the periodic check
+    of the occlusion (``_watch``) has no use for them, and every change that
+    concerns them comes with a full sync."""
     mirrors = _mirrors.get(doc.Name)
     if mirrors is None:
         mirrors = _mirrors[doc.Name] = _Mirrors()
     view_utils.set_children(mirrors.ao, view_utils.geometry_nodes(view, doc, skip=('light',),
                                                                   skip_transparent=True))
-    # no annotations in the shadow maps: they are drawn in the middle of the frame
-    view_utils.set_children(mirrors.casters, view_utils.geometry_nodes(view, doc,
-                                                                       skip_annotations=True))
+    if casters:
+        # no annotations in the shadow maps: they are drawn in the middle of the frame
+        view_utils.set_children(mirrors.casters,
+                                view_utils.geometry_nodes(view, doc, skip_annotations=True))
     return mirrors
 
 
@@ -514,6 +519,10 @@ class _DocumentObserver:
             navigation.parts_moving()
         # the model moved or changed: the shadow maps follow it
         if prop in ('Shape', 'Placement', 'Visibility', 'Mesh', 'Points'):
+            # parts of an assembly being dragged: once, when they stop (see
+            # navigation.on_parts_stopped), not at every step of the drag
+            if prop == 'Placement' and navigation.moving():
+                return
             try:
                 doc = obj.Document
                 settings = Settings(doc)
@@ -563,6 +572,7 @@ def _ensure_hooks():
 
     _observer = _DocumentObserver()
     FreeCAD.addDocumentObserver(_observer)
+    navigation.on_parts_stopped(schedule_sync)
 
     # a view opened later ("new 3D view", split view) has to get the lights too
     try:
@@ -623,12 +633,17 @@ def _watch():
     if not docs:
         _watch_timer.stop()
         return
+    # parts dragged or a view navigated: the occlusion is paused or redrawn at
+    # every frame anyway, and walking the model here would make the drag stutter
+    # every WATCH_INTERVAL_MS; the next tick after the movement catches up
+    busy = navigation.busy()
     for doc in docs:
         try:
             settings = Settings(doc)
             for view in view_utils.views_of(doc):
-                if settings.ao:
-                    _sync_ao(view_utils.SceneParts(view), settings, doc, mirrors_of(doc, view))
+                if settings.ao and not busy:
+                    _sync_ao(view_utils.SceneParts(view), settings, doc,
+                             mirrors_of(doc, view, casters=False))
                 _sync_navigation(view, settings)
         except Exception:
             pass
