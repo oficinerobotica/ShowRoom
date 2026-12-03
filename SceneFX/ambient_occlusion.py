@@ -369,7 +369,7 @@ def update(root, radius, intensity):
     for i in range(params.getNumChildren()):
         node = params.getChild(i)
         value = values.get(node.getName().getString())
-        if value is not None and abs(node.value.getValue() - value) > 1e-9 * max(1.0, abs(value)):
+        if value is not None and abs(node.value.getValue() - value) > 1e-5 * max(1.0, abs(value)):
             node.value = value
 
 
