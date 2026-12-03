@@ -224,7 +224,7 @@ it stops. Editing the model or dragging a light is not navigation: shadows stay 
 
 | Property (scene configuration) | Meaning |
 | --- | --- |
-| `WhileNavigating` | *Pause all effects* (default), *Pause ambient occlusion* (shadows stay), *Keep effects* |
+| `WhileNavigating` | *Pause all effects* (default), *Pause ambient occlusion* (shadows stay), *Reduce ambient occlusion* (kept at half resolution and fewer samples while the view moves), *Keep effects* |
 | `NavigationResumeDelay` | milliseconds the view has to stay still before the effects return (250) |
 
 Good to know about shadows and ambient occlusion:

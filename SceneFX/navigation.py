@@ -14,17 +14,22 @@ other CAD programs).
   live.
 * Pausing only flips a switch (ambient occlusion) and the ``isActive`` flag of
   the shadow group: nothing is rebuilt, so resuming is instant.
+* "Reduce ambient occlusion" keeps it, at a cheaper level of detail (half the
+  resolution, fewer samples) built next to the full one, and flips back to the
+  full one when the view stops (as in obelisk79's realtime AO pull request).
 * Dragging the parts of an assembly redraws every frame just like orbiting:
   the effects pause the same way while the parts move (``parts_moving``).
 """
 from pivy import coin
 
+from SceneFX import ambient_occlusion
 from Utils import view_utils
 
 MODE_FULL = 'Keep effects'
+MODE_REDUCE_AO = 'Reduce ambient occlusion'
 MODE_NO_AO = 'Pause ambient occlusion'
 MODE_NONE = 'Pause all effects'
-MODES = [MODE_FULL, MODE_NO_AO, MODE_NONE]
+MODES = [MODE_FULL, MODE_REDUCE_AO, MODE_NO_AO, MODE_NONE]
 DEFAULT_MODE = MODE_NONE
 DEFAULT_DELAY_MS = 250
 
@@ -106,6 +111,12 @@ class _ViewState:
             wanted = coin.SO_SWITCH_ALL if ao_on else coin.SO_SWITCH_NONE
             if self.ao_switch.whichChild.getValue() != wanted:
                 self.ao_switch.whichChild.setValue(wanted)
+            # the cheaper level, where the effect has one
+            level = view_utils.find_child(self.ao_switch, ambient_occlusion.LEVEL_SWITCH_NAME)
+            if level is not None:
+                wanted = 1 if moving and self.mode == MODE_REDUCE_AO else 0
+                if level.whichChild.getValue() != wanted:
+                    level.whichChild.setValue(wanted)
         if self.shadow_group is not None:
             field = self.shadow_group.getField('isActive')
             if field is not None:

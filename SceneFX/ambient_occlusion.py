@@ -52,6 +52,11 @@ PARAMS_NAME = ROOT_NAME + 'Params'
 # quality -> (slices, steps on each side of a slice, occlusion texture scale);
 # depth reads per pixel: 2 * slices * steps
 QUALITY = {'Low': (2, 3, 0.5), 'Medium': (2, 4, 0.5), 'High': (3, 4, 1.0)}
+# the cheaper level shown while the view moves, with the navigation setting
+# "Reduce ambient occlusion" (navigation.py): slices, steps, and the scale of
+# both the depth and the occlusion textures
+INTERACTIVE = (2, 3, 0.5)
+LEVEL_SWITCH_NAME = ROOT_NAME + 'Level'
 # largest radius on screen, as a fraction of the view
 MAX_SCREEN_RADIUS = 0.2
 # visibility ** (POWER * intensity): the darkness of the creases at intensity 1
@@ -304,11 +309,12 @@ COMPOSITE_FRAGMENT = FRAGMENT_HEADER + """
 uniform sampler2D dt_aoTex;     // blurred: visibility, normal x and y, eye depth
 uniform sampler2D dt_depthTex;  // eye depth, facet normal (length 0 = background)
 uniform vec2 dt_aoTexel;
+uniform vec2 dt_depthTexel;     // two pixels of the view wide at the interactive level
 uniform float dt_radius;
 varying vec2 dt_uv;
 
 void main() {
-    vec4 center = texel(dt_depthTex, dt_uv);
+    vec4 center = texel(dt_depthTex, (floor(dt_uv / dt_depthTexel) + 0.5) * dt_depthTexel);
     if (dot(center.gba, center.gba) < 0.9) discard;
     // the occlusion is already smooth: scale it up from the four nearest
     // texels, leaving out those of another surface (depth too different)
@@ -343,14 +349,15 @@ def available():
                 'SoTextureUnit', 'SoDepthBuffer', 'SoTransparencyType'))
 
 
-def signature(width, height, camera, scene, quality):
+def signature(width, height, camera, scene, quality, reduced=False):
     """Everything the node tree depends on; a different signature means "rebuild".
 
     The radius and the intensity are not in it: they are shader parameters,
     changed in place by ``update`` (a rebuild means new off-screen buffers and
     shaders compiled again: a hitch, every time the automatic radius moved)."""
-    return 'v2|%dx%d|%x|%x|%s' % (width, height, view_utils.node_address(camera),
-                                  view_utils.node_address(scene), quality)
+    return 'v2|%dx%d|%x|%x|%s%s' % (width, height, view_utils.node_address(camera),
+                                    view_utils.node_address(scene), quality,
+                                    '|reduced' if reduced else '')
 
 
 def update(root, radius, intensity):
@@ -493,12 +500,13 @@ def _blur(width, height, camera, source, step, radius):
     return _texture(width, height, coin.SoSceneTexture2.RGBA32F, scene)
 
 
-def build(width, height, camera, scene, radius, intensity, quality):
-    """Node tree of the effect, to be added right after the scene in the view."""
-    slices, steps, ao_scale = QUALITY.get(quality, QUALITY['Medium'])
-    shrink = min(1.0, float(MAX_TEXTURE) / max(width, height, 1))
-    width = max(int(width * shrink), 8)
-    height = max(int(height * shrink), 8)
+def _pipeline(width, height, camera, scene, radius, intensity, slices, steps,
+              depth_scale, ao_scale, params):
+    """Depth, occlusion, blur and composite at one level of detail, as the body
+    of the effect; the parameter nodes of the radius and the intensity are
+    added to ``params``."""
+    depth_w = max(int(width * depth_scale), 8)
+    depth_h = max(int(height * depth_scale), 8)
     ao_w = max(int(width * ao_scale), 8)
     ao_h = max(int(height * ao_scale), 8)
 
@@ -513,7 +521,7 @@ def build(width, height, camera, scene, radius, intensity, quality):
     depth_scene.addChild(_hide_lines())
     depth_scene.addChild(_program(DEPTH_VERTEX, DEPTH_FRAGMENT, []))
     depth_scene.addChild(scene)
-    depth_tex = _texture(width, height, coin.SoSceneTexture2.RGBA32F, depth_scene)
+    depth_tex = _texture(depth_w, depth_h, coin.SoSceneTexture2.RGBA32F, depth_scene)
 
     # pass 2: occlusion.  The camera is there only to load its projection matrix.
     ao_scene = coin.SoSeparator()
@@ -534,7 +542,7 @@ def build(width, height, camera, scene, radius, intensity, quality):
                                                      'max_radius': repr(MAX_SCREEN_RADIUS),
                                                      'power': repr(POWER)},
                                [_sampler('dt_depthTex', 0),
-                                _vec2('dt_texel', 1.0 / width, 1.0 / height),
+                                _vec2('dt_texel', 1.0 / depth_w, 1.0 / depth_h),
                                 radius_ao,
                                 intensity_ao]))
     ao_scene.addChild(_quad())
@@ -547,32 +555,10 @@ def build(width, height, camera, scene, radius, intensity, quality):
     radius_y = _named(_float('dt_radius', radius), 'Radius')
     across = _blur(ao_w, ao_h, camera, ao_tex, (1.0 / ao_w, 0.0), radius_x)
     blurred = _blur(ao_w, ao_h, camera, across, (0.0, 1.0 / ao_h), radius_y)
+    params.extend((radius_ao, intensity_ao, radius_x, radius_y, radius_composite))
 
-    # pass 3: composite over the picture
-    root = coin.SoAnnotation()          # drawn in the end-of-frame phase, see above
-    root.setName(ROOT_NAME)
-    root.renderCulling = coin.SoSeparator.OFF
-    root.pickCulling = coin.SoSeparator.OFF
-
-    info = coin.SoInfo()
-    info.setName(ROOT_NAME + 'Info')
-    info.string = signature(width, height, camera, scene, quality)
-    root.addChild(info)
-    params = coin.SoGroup()             # not drawn: only there to be found by name
-    params.setName(PARAMS_NAME)
-    for node in (radius_ao, intensity_ao, radius_x, radius_y, radius_composite):
-        params.addChild(node)
-    root.addChild(params)
-
-    # switched off while the view is navigated, see navigation.py
-    switch = coin.SoSwitch()
-    switch.setName(SWITCH_NAME)
-    switch.whichChild = coin.SO_SWITCH_ALL
-    root.addChild(switch)
-
+    # pass 5: composite over the picture
     body = view_utils.skip_bounding_group()     # keep the quad out of "fit all"
-    switch.addChild(body)
-
     pick = coin.SoPickStyle()
     pick.style = coin.SoPickStyle.UNPICKABLE
     body.addChild(pick)
@@ -598,6 +584,54 @@ def build(width, height, camera, scene, radius, intensity, quality):
                            [_sampler('dt_aoTex', 0),
                             _sampler('dt_depthTex', 1),
                             _vec2('dt_aoTexel', 1.0 / ao_w, 1.0 / ao_h),
+                            _vec2('dt_depthTexel', 1.0 / depth_w, 1.0 / depth_h),
                             radius_composite]))
     body.addChild(_quad())
+    return body
+
+
+def build(width, height, camera, scene, radius, intensity, quality, reduced=False):
+    """Node tree of the effect, to be added right after the scene in the view.
+
+    ``reduced``: also build the cheaper INTERACTIVE level, for navigation.py to
+    show while the view moves (only then: it is a second set of buffers)."""
+    slices, steps, ao_scale = QUALITY.get(quality, QUALITY['Medium'])
+    shrink = min(1.0, float(MAX_TEXTURE) / max(width, height, 1))
+    width = max(int(width * shrink), 8)
+    height = max(int(height * shrink), 8)
+
+    params = []
+    body = _pipeline(width, height, camera, scene, radius, intensity, slices, steps,
+                     1.0, ao_scale, params)
+    if reduced:
+        level = coin.SoSwitch()
+        level.setName(LEVEL_SWITCH_NAME)
+        level.whichChild = 0
+        level.addChild(body)
+        i_slices, i_steps, i_scale = INTERACTIVE
+        level.addChild(_pipeline(width, height, camera, scene, radius, intensity,
+                                 i_slices, i_steps, i_scale, i_scale, params))
+        body = level
+
+    root = coin.SoAnnotation()          # drawn in the end-of-frame phase, see above
+    root.setName(ROOT_NAME)
+    root.renderCulling = coin.SoSeparator.OFF
+    root.pickCulling = coin.SoSeparator.OFF
+
+    info = coin.SoInfo()
+    info.setName(ROOT_NAME + 'Info')
+    info.string = signature(width, height, camera, scene, quality, reduced)
+    root.addChild(info)
+    group = coin.SoGroup()              # not drawn: only there to be found by name
+    group.setName(PARAMS_NAME)
+    for node in params:
+        group.addChild(node)
+    root.addChild(group)
+
+    # switched off while the view is navigated, see navigation.py
+    switch = coin.SoSwitch()
+    switch.setName(SWITCH_NAME)
+    switch.whichChild = coin.SO_SWITCH_ALL
+    root.addChild(switch)
+    switch.addChild(body)
     return root

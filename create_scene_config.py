@@ -20,6 +20,20 @@ EFFECT_PROPERTIES = ('Shadows', 'ShadowDarkness', 'ShadowSoftness', 'ShadowQuali
                      'WhileNavigating', 'NavigationResumeDelay', 'ShadowCatcher')
 
 
+def _enumeration(obj, name, values):
+    """Give an enumeration saved by an earlier version today's choices, keeping
+    the one made."""
+    try:
+        if list(obj.getEnumerationsOfProperty(name)) == list(values):
+            return
+        chosen = getattr(obj, name)
+        setattr(obj, name, list(values))
+        if chosen in values:
+            setattr(obj, name, chosen)
+    except Exception:
+        pass
+
+
 def _constraint(obj, name, limits):
     try:
         setattr(obj, name, (getattr(obj, name),) + tuple(limits))
@@ -91,6 +105,8 @@ class CreateSceneConfig(object):
 
     def onDocumentRestored(self, obj):
         self.setProperties(obj)
+        from SceneFX import navigation
+        _enumeration(obj, 'WhileNavigating', navigation.MODES)
         _constraint(obj, 'ShadowDarkness', UNIT_LIMITS)
         _constraint(obj, 'ShadowSoftness', UNIT_LIMITS)
         _constraint(obj, 'AOIntensity', AO_INTENSITY_LIMITS)

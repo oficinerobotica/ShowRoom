@@ -17,6 +17,20 @@ GROUND_COLORS = ['#d9d9d9', '#f2f2f2', '#9a9a9a', '#e8e0d0']
 
 
 # ------------------------------------------------------------------------------ helpers
+def _navigation_labels(cfg):
+    """Short labels of the navigation modes, in the order the property lists them."""
+    from SceneFX import navigation
+    short = {navigation.MODE_FULL: 'Keep',
+             navigation.MODE_REDUCE_AO: 'Reduce AO',
+             navigation.MODE_NO_AO: 'Pause AO',
+             navigation.MODE_NONE: 'Pause all'}
+    try:
+        modes = cfg.getEnumerationsOfProperty('WhileNavigating')
+    except Exception:
+        modes = navigation.MODES
+    return [short.get(mode, mode) for mode in modes]
+
+
 def num(obj, name):
     value = getattr(obj, name)
     return float(getattr(value, 'Value', value))
@@ -223,7 +237,7 @@ class EffectsModel(Model):
                             'single light from the toolbar.', 'note', 'Lights', None, None))
         ps += [
             prop(c, 'WhileNavigating', 'While navigating', 'enum', 'Performance and turntable',
-                 optionLabels=['Keep', 'Pause AO', 'Pause all']),
+                 optionLabels=_navigation_labels(c)),
             prop(c, 'NavigationResumeDelay', 'Resume after', 'number', 'Performance and turntable',
                  min=0, max=2000, step=50, unit='ms', decimals=0, cast='int', hardMin=0, hardMax=5000),
             prop(c, 'TurntablePeriod', 'One turn in', 'number', 'Performance and turntable',
