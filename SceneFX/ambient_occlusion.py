@@ -5,7 +5,8 @@
 Five passes, all driven by Coin (no direct OpenGL calls):
 
 1. *depth*  -- the scene is rendered into a floating point texture with a
-   shader that writes the eye space depth of every pixel;
+   shader that writes the eye space depth and the facet normal of every
+   pixel;
 2. *occlusion* -- a full screen quad computes the occlusion from that depth
    texture ("Scalable Ambient Obscurance" sampling, McGuire et al. 2012),
    and keeps the surface normal and depth next to it;
@@ -54,19 +55,48 @@ QUALITY = {'Low': (8, 0.5, 5), 'Medium': (14, 0.5, 7), 'High': (22, 1.0, 11)}
 MAX_TEXTURE = 8192   # SoSceneTexture2 sizes are 16 bit
 
 DEPTH_VERTEX = """#version 120
-varying float dt_depth;
+varying vec3 dt_eye;
 void main() {
     vec4 eye = gl_ModelViewMatrix * gl_Vertex;
-    dt_depth = -eye.z;
+    dt_eye = eye.xyz;
     gl_ClipVertex = eye;            // keep FreeCAD's clipping planes working
     gl_Position = ftransform();
 }
 """
 
+# The normal of the facet itself, from how the position changes from one pixel
+# to the next: exact on every face, and the only one that agrees with the
+# depth samples (the smooth vertex normals of a curved face do not).  The
+# texture keeps the eye depth and that normal; the background stays at the
+# cleared (0, 0, 0, 0), told apart by its normal of length 0 since any depth,
+# zero and negative included, can be a real one.  Points and lines have no
+# facet (the change across them is zero): they are left out.
 DEPTH_FRAGMENT = """#version 120
-varying float dt_depth;
+varying vec3 dt_eye;
 void main() {
-    gl_FragColor = vec4(dt_depth, 0.0, 0.0, 1.0);   // alpha 0 = background
+    vec3 n = cross(dFdx(dt_eye), dFdy(dt_eye));
+    float len = length(n);
+    if (!(len > 0.0)) discard;
+    gl_FragColor = vec4(-dt_eye.z, n / len);
+}
+"""
+
+# Start of the fragment shaders that read our textures.  Coin filters a scene
+# texture linearly and switches anisotropic filtering on where the driver has
+# it: when neighbouring pixels read far apart, as the rotated samples of the
+# occlusion do, the driver then mixes several texels around each sample.  At an
+# edge that mixes two surfaces, or a surface and the background, into a depth
+# that is on neither (seen as dotted lines of occlusion along the edges of the
+# model).  ``texel`` reads level 0 at a given place, which leaves no room for
+# anisotropy; the callers ask for texel centres, so nothing is mixed.
+FRAGMENT_HEADER = """#version 120
+#extension GL_ARB_shader_texture_lod : enable
+vec4 texel(sampler2D tex, vec2 uv) {
+#ifdef GL_ARB_shader_texture_lod
+    return texture2DLod(tex, uv, 0.0);
+#else
+    return texture2D(tex, uv);
+#endif
 }
 """
 
@@ -78,24 +108,25 @@ void main() {
 }
 """
 
-OCCLUSION_FRAGMENT = """#version 120
+OCCLUSION_FRAGMENT = FRAGMENT_HEADER + """
 #define DT_SAMPLES %(samples)d
 #define DT_TURNS %(turns)d.0
-uniform sampler2D dt_depthTex;
+uniform sampler2D dt_depthTex;   // eye depth, facet normal (length 0 = background)
 uniform vec2 dt_texel;        // size of a depth texel in uv
 uniform float dt_radius;      // world units
 uniform float dt_intensity;
 varying vec2 dt_uv;
 
 // eye space position of the surface seen at uv; valid = 0 on the background
-vec3 positionAt(vec2 uv, out float valid) {
+vec3 positionAt(vec2 uv, out float valid, out vec3 normal) {
     // read texel centers only: a filtered sample across a silhouette would
     // blend the depths of two unrelated surfaces (or of the background)
     // (the small offset keeps the choice stable when uv falls exactly between
     // two texels, as it does in the half resolution occlusion pass)
     uv = (floor(uv / dt_texel + 0.01) + 0.5) * dt_texel;
-    vec4 s = texture2D(dt_depthTex, uv);
-    valid = step(0.99, s.a);
+    vec4 s = texel(dt_depthTex, uv);
+    valid = step(0.9, dot(s.gba, s.gba));
+    normal = s.gba;
     float ze = -s.r;
     float wc = gl_ProjectionMatrix[2][3] * ze + gl_ProjectionMatrix[3][3];
     vec2 ndc = uv * 2.0 - 1.0;
@@ -109,20 +140,14 @@ vec3 positionAt(vec2 uv, out float valid) {
 // background is marked with a depth of -1e30 instead.
 void main() {
     float valid;
-    vec3 C = positionAt(dt_uv, valid);
+    vec3 n;
+    vec3 C = positionAt(dt_uv, valid, n);
     if (valid < 0.5) { gl_FragColor = vec4(1.0, 0.0, 0.0, -1e30); return; }
-
-    // surface normal from the depth neighbours, taking on each axis the side
-    // with the smaller depth step so that silhouettes do not bend it
-    float vl, vr, vd, vu;
-    vec3 L = positionAt(dt_uv - vec2(dt_texel.x, 0.0), vl);
-    vec3 R = positionAt(dt_uv + vec2(dt_texel.x, 0.0), vr);
-    vec3 D = positionAt(dt_uv - vec2(0.0, dt_texel.y), vd);
-    vec3 U = positionAt(dt_uv + vec2(0.0, dt_texel.y), vu);
-    vec3 dx = (vr > 0.5 && (vl < 0.5 || abs(R.z - C.z) < abs(C.z - L.z))) ? R - C : C - L;
-    vec3 dy = (vu > 0.5 && (vd < 0.5 || abs(U.z - C.z) < abs(C.z - D.z))) ? U - C : C - D;
-    vec3 n = normalize(cross(dx, dy));
-    if (n.z < 0.0) n = -n;
+    // the normal faces the eye; the blur gets it with z >= 0, as it reads
+    // it back from x and y only
+    vec3 V = gl_ProjectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, 1.0) : -C;
+    if (dot(n, V) < 0.0) n = -n;
+    vec2 stored = n.z < 0.0 ? -n.xy : n.xy;
 
     // radius of the sampling disc in uv
     float wc = gl_ProjectionMatrix[2][3] * C.z + gl_ProjectionMatrix[3][3];
@@ -132,7 +157,7 @@ void main() {
     float scale = min(1.0, 0.08 / max(ruv.x, ruv.y));
     ruv *= scale;
     if (max(ruv.x / dt_texel.x, ruv.y / dt_texel.y) < 1.5) {
-        gl_FragColor = vec4(1.0, n.x, n.y, -C.z);
+        gl_FragColor = vec4(1.0, stored, -C.z);
         return;
     }
 
@@ -148,7 +173,8 @@ void main() {
         float a = (float(i) + 0.5) / float(DT_SAMPLES);
         float angle = a * DT_TURNS * 6.2831853 + spin;
         float qv;
-        vec3 Q = positionAt(dt_uv + a * vec2(cos(angle), sin(angle)) * ruv, qv);
+        vec3 qn;
+        vec3 Q = positionAt(dt_uv + a * vec2(cos(angle), sin(angle)) * ruv, qv, qn);
         vec3 v = Q - C;
         float vv = dot(v, v);
         float vn = dot(v, n);
@@ -158,11 +184,11 @@ void main() {
     // sum has the dimension length^5: dividing by radius^5 makes the result independent of the model size
     float occlusion = sum * 2.0 * sqrt(R2) / (R2 * R2 * R2 * float(DT_SAMPLES));
     float visibility = clamp(1.0 - dt_intensity * occlusion, 0.0, 1.0);
-    gl_FragColor = vec4(visibility, n.x, n.y, -C.z);
+    gl_FragColor = vec4(visibility, stored, -C.z);
 }
 """
 
-BLUR_FRAGMENT = """#version 120
+BLUR_FRAGMENT = FRAGMENT_HEADER + """
 uniform sampler2D dt_aoTex;   // visibility, normal x and y, eye depth (-1e30 = background)
 uniform vec2 dt_step;         // one texel along the direction of the blur, in uv
 uniform vec2 dt_aoTexel;      // size of a texel in uv
@@ -186,7 +212,7 @@ void main() {
     // texel centres only: a filtered read would mix two surfaces at an edge
     vec2 lo = 0.5 * dt_aoTexel;
     vec2 uv0 = clamp((floor(dt_uv / dt_aoTexel + 0.01) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
-    vec4 c = texture2D(dt_aoTex, uv0);
+    vec4 c = texel(dt_aoTex, uv0);
     if (c.a < -1e29) { gl_FragColor = c; return; }
     vec3 nc = normalOf(c);
     vec3 C = eyeAt(uv0, c.a);
@@ -203,7 +229,7 @@ void main() {
         float g = exp(-float(i * i) / 10.0);
         for (int side = -1; side <= 1; side += 2) {
             vec2 uv = clamp(uv0 + float(i * side) * dt_step, lo, 1.0 - lo);
-            vec4 s = texture2D(dt_aoTex, uv);
+            vec4 s = texel(dt_aoTex, uv);
             float valid = step(-1e29, s.a);
             float plane = abs(dot(eyeAt(uv, s.a) - C, nc));
             float facing = max(dot(normalOf(s), nc), 0.0);
@@ -223,16 +249,16 @@ void main() {
 }
 """
 
-COMPOSITE_FRAGMENT = """#version 120
+COMPOSITE_FRAGMENT = FRAGMENT_HEADER + """
 uniform sampler2D dt_aoTex;     // blurred: visibility, normal x and y, eye depth
-uniform sampler2D dt_depthTex;
+uniform sampler2D dt_depthTex;  // eye depth, facet normal (length 0 = background)
 uniform vec2 dt_aoTexel;
 uniform float dt_radius;
 varying vec2 dt_uv;
 
 void main() {
-    vec4 center = texture2D(dt_depthTex, dt_uv);
-    if (center.a < 0.5) discard;
+    vec4 center = texel(dt_depthTex, dt_uv);
+    if (dot(center.gba, center.gba) < 0.9) discard;
     // the occlusion is already smooth: scale it up from the four nearest
     // texels, leaving out those of another surface (depth too different)
     vec2 t = dt_uv / dt_aoTexel - 0.5;
@@ -245,7 +271,7 @@ void main() {
         for (int i = 0; i < 2; i++) {
             // stay inside the texture: its border reads as "fully occluded"
             vec2 uv = clamp((base + vec2(float(i), float(j)) + 0.5) * dt_aoTexel, lo, 1.0 - lo);
-            vec4 s = texture2D(dt_aoTex, uv);
+            vec4 s = texel(dt_aoTex, uv);
             float bilinear = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
             float w = (bilinear + 1e-3) * step(-1e29, s.a)
                       * max(0.0, 1.0 - abs(s.a - center.r) / dt_radius) + 1e-5;
