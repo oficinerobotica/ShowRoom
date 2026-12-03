@@ -57,8 +57,9 @@ QUALITY = {'Low': (2, 3, 0.5), 'Medium': (2, 4, 0.5), 'High': (3, 4, 1.0)}
 # both the depth and the occlusion textures
 INTERACTIVE = (2, 3, 0.5)
 LEVEL_SWITCH_NAME = ROOT_NAME + 'Level'
-# largest radius on screen, as a fraction of the view
-MAX_SCREEN_RADIUS = 0.2
+# largest radius on screen, as a fraction of the view (as before GTAO: reading
+# further apart in the textures is slow for the GPU's texture cache)
+MAX_SCREEN_RADIUS = 0.08
 # visibility ** (POWER * intensity): the darkness of the creases at intensity 1
 POWER = 1.5
 
@@ -80,14 +81,15 @@ void main() {
 # texture keeps the eye depth and that normal; the background stays at the
 # cleared (0, 0, 0, 0), told apart by its normal of length 0 since any depth,
 # zero and negative included, can be a real one.  Points and lines have no
-# facet (the change across them is zero): they are left out.
+# facet (the change across them is zero): they get a normal facing the camera.
+# Nothing is discarded: a shader that may discard keeps the GPU from skipping
+# hidden fragments early, and this pass draws the whole model once more.
 DEPTH_FRAGMENT = """#version 120
 varying vec3 dt_eye;
 void main() {
     vec3 n = cross(dFdx(dt_eye), dFdy(dt_eye));
     float len = length(n);
-    if (!(len > 0.0)) discard;
-    gl_FragColor = vec4(-dt_eye.z, n / len);
+    gl_FragColor = vec4(-dt_eye.z, len > 0.0 ? n / len : vec3(0.0, 0.0, 1.0));
 }
 """
 

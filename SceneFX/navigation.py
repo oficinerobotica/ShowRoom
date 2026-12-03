@@ -16,7 +16,8 @@ other CAD programs).
   the shadow group: nothing is rebuilt, so resuming is instant.
 * "Reduce ambient occlusion" keeps it, at a cheaper level of detail (half the
   resolution, fewer samples) built next to the full one, and flips back to the
-  full one when the view stops (as in obelisk79's realtime AO pull request).
+  full one when the view stops (as in obelisk79's realtime AO pull request);
+  the shadows pause as with "Pause all effects".
 * Dragging the parts of an assembly redraws every frame just like orbiting:
   the effects pause the same way while the parts move (``parts_moving``).
 """
@@ -105,7 +106,10 @@ class _ViewState:
         # parts of an assembly being dragged count as navigation for the occlusion
         moving = self.paused or (_moving and self.mode != MODE_FULL and _hold == 0)
         ao_on = not (moving and self.mode in (MODE_NO_AO, MODE_NONE))
-        shadows_on = not (self.paused and self.mode == MODE_NONE) and not _editing \
+        # "Reduce ambient occlusion" is there for a fluid view: the shadows,
+        # which draw the model once more per light, pause as with "Pause all"
+        shadows_on = not (self.paused and self.mode in (MODE_NONE, MODE_REDUCE_AO)) \
+            and not _editing \
             and not _moving
         if self.ao_switch is not None:
             wanted = coin.SO_SWITCH_ALL if ao_on else coin.SO_SWITCH_NONE
