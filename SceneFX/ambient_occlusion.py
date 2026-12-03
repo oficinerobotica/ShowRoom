@@ -8,8 +8,8 @@ Five passes, all driven by Coin (no direct OpenGL calls):
    shader that writes the eye space depth and the facet normal of every
    pixel;
 2. *occlusion* -- a full screen quad computes the occlusion from that depth
-   texture ("Scalable Ambient Obscurance" sampling, McGuire et al. 2012),
-   and keeps the surface normal and depth next to it;
+   texture ("ground truth ambient occlusion", Jimenez et al. 2016), and
+   keeps the surface normal and depth next to it;
 3. and 4. *blur* -- across, then down: a 9 tap blur that only mixes pixels
    of the same surface (same plane, same orientation), so the noise of the
    few samples goes away without the occlusion bleeding over edges;
@@ -49,8 +49,13 @@ ROOT_NAME = 'DisplayToolsAO'
 SWITCH_NAME = ROOT_NAME + 'Switch'
 PARAMS_NAME = ROOT_NAME + 'Params'
 
-# quality -> (samples, occlusion texture scale, spiral turns)
-QUALITY = {'Low': (8, 0.5, 5), 'Medium': (14, 0.5, 7), 'High': (22, 1.0, 11)}
+# quality -> (slices, steps on each side of a slice, occlusion texture scale);
+# depth reads per pixel: 2 * slices * steps
+QUALITY = {'Low': (2, 3, 0.5), 'Medium': (2, 4, 0.5), 'High': (3, 4, 1.0)}
+# largest radius on screen, as a fraction of the view
+MAX_SCREEN_RADIUS = 0.2
+# visibility ** (POWER * intensity): the darkness of the creases at intensity 1
+POWER = 1.5
 
 MAX_TEXTURE = 8192   # SoSceneTexture2 sizes are 16 bit
 
@@ -108,26 +113,38 @@ void main() {
 }
 """
 
+# Ground truth ambient occlusion (GTAO, Jimenez et al. 2016), as in obelisk79's
+# realtime AO pull request.  For a few slices through the view ray, the highest
+# horizon on each side is searched in the depth texture, and the visible part
+# of the hemisphere between the two horizons is integrated in closed form
+# (cosine weighted, around the projected normal).  Each slice is measured
+# against what it would see with no horizon at all, so a flat face stays
+# exactly white whichever way its few slices turn; only real creases and
+# contacts darken.
+# The horizons are found by how far the samples rise above the plane of the
+# face, not by their angle to the view ray: the samples snap to texel
+# centres, which moves them a little off their slice, and on a sloped face
+# such a point would otherwise stand above the horizon of the slice and fake
+# some occlusion.  A point of the face itself rises by exactly 0.
 OCCLUSION_FRAGMENT = FRAGMENT_HEADER + """
-#define DT_SAMPLES %(samples)d
-#define DT_TURNS %(turns)d.0
+#define DT_SLICES %(slices)d
+#define DT_STEPS %(steps)d
+#define DT_HALF_PI 1.5707963
 uniform sampler2D dt_depthTex;   // eye depth, facet normal (length 0 = background)
 uniform vec2 dt_texel;        // size of a depth texel in uv
 uniform float dt_radius;      // world units
 uniform float dt_intensity;
 varying vec2 dt_uv;
 
-// eye space position of the surface seen at uv; valid = 0 on the background
-vec3 positionAt(vec2 uv, out float valid, out vec3 normal) {
-    // read texel centers only: a filtered sample across a silhouette would
-    // blend the depths of two unrelated surfaces (or of the background)
-    // (the small offset keeps the choice stable when uv falls exactly between
-    // two texels, as it does in the half resolution occlusion pass)
-    uv = (floor(uv / dt_texel + 0.01) + 0.5) * dt_texel;
-    vec4 s = texel(dt_depthTex, uv);
-    valid = step(0.9, dot(s.gba, s.gba));
-    normal = s.gba;
-    float ze = -s.r;
+// read texel centres only (the small offset keeps the choice stable when uv
+// falls exactly between two texels, as it does in the half resolution pass)
+vec2 snap(vec2 uv) {
+    return (floor(uv / dt_texel + 0.01) + 0.5) * dt_texel;
+}
+
+// eye space position of the surface seen at uv, at the given eye depth
+vec3 eyeAt(vec2 uv, float depth) {
+    float ze = -depth;
     float wc = gl_ProjectionMatrix[2][3] * ze + gl_ProjectionMatrix[3][3];
     vec2 ndc = uv * 2.0 - 1.0;
     float xe = (ndc.x * wc - gl_ProjectionMatrix[2][0] * ze - gl_ProjectionMatrix[3][0]) / gl_ProjectionMatrix[0][0];
@@ -135,55 +152,89 @@ vec3 positionAt(vec2 uv, out float valid, out vec3 normal) {
     return vec3(xe, ye, ze);
 }
 
+// sine of the highest rise above the plane of the face seen from C along
+// ``dir`` (uv, the whole radius); 0 where nothing rises.  A point counts less
+// the farther it is, and not at all beyond the radius.
+float rise(vec2 dir, vec3 C, vec3 n, float invR2, float jitter, float first) {
+    float best = 0.0;
+    for (int j = 0; j < DT_STEPS; j++) {
+        float t = (float(j) + jitter) / float(DT_STEPS);
+        t = first + (1.0 - first) * t * t;          // denser near the centre
+        vec2 uv = snap(dt_uv + dir * t);
+        vec4 q = texel(dt_depthTex, uv);
+        vec3 S = eyeAt(uv, q.r) - C;
+        float ll = dot(S, S);
+        if (dot(q.gba, q.gba) < 0.9 || ll <= 0.0) continue;    // background
+        best = max(best, dot(S, n) * inversesqrt(ll) * clamp(1.0 - ll * invR2, 0.0, 1.0));
+    }
+    return best;
+}
+
 // output: visibility, eye space normal x and y, eye depth.  The depth can be
 // zero or negative (an orthographic camera can sit inside the model), so the
 // background is marked with a depth of -1e30 instead.
 void main() {
-    float valid;
-    vec3 n;
-    vec3 C = positionAt(dt_uv, valid, n);
-    if (valid < 0.5) { gl_FragColor = vec4(1.0, 0.0, 0.0, -1e30); return; }
-    // the normal faces the eye; the blur gets it with z >= 0, as it reads
-    // it back from x and y only
-    vec3 V = gl_ProjectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, 1.0) : -C;
+    vec2 uv0 = snap(dt_uv);
+    vec4 c = texel(dt_depthTex, uv0);
+    if (dot(c.gba, c.gba) < 0.9) { gl_FragColor = vec4(1.0, 0.0, 0.0, -1e30); return; }
+    vec3 C = eyeAt(uv0, c.r);
+    // towards the eye: along z in an orthographic view
+    vec3 V = gl_ProjectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-C);
+    vec3 n = c.gba;
     if (dot(n, V) < 0.0) n = -n;
+    // the blur gets the normal with z >= 0, as it reads it back from x and y only
     vec2 stored = n.z < 0.0 ? -n.xy : n.xy;
 
-    // radius of the sampling disc in uv
+    // radius in uv
     float wc = gl_ProjectionMatrix[2][3] * C.z + gl_ProjectionMatrix[3][3];
     vec2 ruv = dt_radius * 0.5 * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]) / max(wc, 1e-6);
-    // Seen from very close the disc would cover half the screen, far too much
-    // for the few samples taken: shrink the radius instead (limit: 8%% of the view).
-    float scale = min(1.0, 0.08 / max(ruv.x, ruv.y));
+    // Seen from very close the radius would cover much of the view, far too
+    // much for the few samples taken: shrink it instead.
+    float scale = min(1.0, %(max_radius)s / max(ruv.x, ruv.y));
     ruv *= scale;
     if (max(ruv.x / dt_texel.x, ruv.y / dt_texel.y) < 1.5) {
         gl_FragColor = vec4(1.0, stored, -C.z);
         return;
     }
+    float R = dt_radius * scale;
+    float invR2 = 1.0 / (R * R);
 
-    float R2 = dt_radius * dt_radius * scale * scale;
-    float bias = 0.02 * dt_radius * scale + 0.0005 * abs(C.z);
-    // per pixel rotation of the sampling spiral, repeating every 4x4 pixels:
-    // exactly what the 4x4 blur of the composite pass averages away
+    // the slices turn, and the steps start further out, from pixel to pixel
+    // in a pattern that repeats every 4x4 pixels: the blur averages it away
     vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
-    float spin = 6.2831853 * mod((cell.x * 4.0 + cell.y) * 7.0, 16.0) / 16.0;
+    float turn = mod((cell.x * 4.0 + cell.y) * 7.0, 16.0) / 16.0;
+    float jitter = 0.25 + 0.5 * mod((cell.y * 4.0 + cell.x) * 5.0 + 3.0, 16.0) / 16.0;
 
-    float sum = 0.0;
-    for (int i = 0; i < DT_SAMPLES; i++) {
-        float a = (float(i) + 0.5) / float(DT_SAMPLES);
-        float angle = a * DT_TURNS * 6.2831853 + spin;
-        float qv;
-        vec3 qn;
-        vec3 Q = positionAt(dt_uv + a * vec2(cos(angle), sin(angle)) * ruv, qv, qn);
-        vec3 v = Q - C;
-        float vv = dot(v, v);
-        float vn = dot(v, n);
-        float f = max(R2 - vv, 0.0);
-        sum += qv * f * f * f * max((vn - bias) / (vv + 1e-4 * R2), 0.0);
+    float seen = 0.0;
+    float unoccluded = 0.0;
+    for (int i = 0; i < DT_SLICES; i++) {
+        float phi = (float(i) + turn) * 3.1415927 / float(DT_SLICES);
+        vec2 omega = vec2(cos(phi), sin(phi));
+        vec3 dir = vec3(omega, 0.0);
+        vec3 ortho = dir - dot(dir, V) * V;
+        vec3 axis = normalize(cross(ortho, V));
+        // the normal projected into the slice, and its angle from the view ray
+        vec3 pn = n - axis * dot(n, axis);
+        float pl = length(pn);
+        float cosN = clamp(dot(pn, V) / max(pl, 1e-6), 0.0, 1.0);
+        float angleN = sign(dot(ortho, pn)) * acos(cosN);
+
+        vec2 reach = omega * ruv;
+        // the first step at least one texel away from the centre
+        float first = clamp(1.0 / length(reach / dt_texel), 0.0, 0.5);
+        // the horizons, from the view ray: the plane of the face (a quarter
+        // turn from the normal) raised by the angle of the highest point
+        // (seen within the slice: the rise over the projected normal)
+        float inv = 1.0 / max(pl, 1e-6);
+        float h1 = angleN + DT_HALF_PI - asin(min(rise(reach, C, n, invR2, jitter, first) * inv, 1.0));
+        float h0 = angleN - DT_HALF_PI + asin(min(rise(-reach, C, n, invR2, jitter, first) * inv, 1.0));
+        float sinN = sin(angleN);
+        seen += pl * 0.25 * (2.0 * cosN + 2.0 * (h0 + h1) * sinN
+                             - cos(2.0 * h0 - angleN) - cos(2.0 * h1 - angleN));
+        unoccluded += pl * (cosN + angleN * sinN);     // the same, both horizons flat
     }
-    // sum has the dimension length^5: dividing by radius^5 makes the result independent of the model size
-    float occlusion = sum * 2.0 * sqrt(R2) / (R2 * R2 * R2 * float(DT_SAMPLES));
-    float visibility = clamp(1.0 - dt_intensity * occlusion, 0.0, 1.0);
+    float visibility = clamp(seen / max(unoccluded, 1e-6), 0.0, 1.0);
+    visibility = pow(visibility, %(power)s * max(dt_intensity, 0.0));
     gl_FragColor = vec4(visibility, stored, -C.z);
 }
 """
@@ -444,7 +495,7 @@ def _blur(width, height, camera, source, step, radius):
 
 def build(width, height, camera, scene, radius, intensity, quality):
     """Node tree of the effect, to be added right after the scene in the view."""
-    samples, ao_scale, turns = QUALITY.get(quality, QUALITY['Medium'])
+    slices, steps, ao_scale = QUALITY.get(quality, QUALITY['Medium'])
     shrink = min(1.0, float(MAX_TEXTURE) / max(width, height, 1))
     width = max(int(width * shrink), 8)
     height = max(int(height * shrink), 8)
@@ -479,7 +530,9 @@ def build(width, height, camera, scene, radius, intensity, quality):
     intensity_ao = _named(_float('dt_intensity', intensity), 'Intensity')
     radius_composite = _named(_float('dt_radius', radius), 'Radius')
     ao_scene.addChild(_program(QUAD_VERTEX,
-                               OCCLUSION_FRAGMENT % {'samples': samples, 'turns': turns},
+                               OCCLUSION_FRAGMENT % {'slices': slices, 'steps': steps,
+                                                     'max_radius': repr(MAX_SCREEN_RADIUS),
+                                                     'power': repr(POWER)},
                                [_sampler('dt_depthTex', 0),
                                 _vec2('dt_texel', 1.0 / width, 1.0 / height),
                                 radius_ao,
