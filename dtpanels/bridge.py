@@ -152,7 +152,8 @@ def _public(p):
                readOnly=bool(p.get("readOnly", False)), button=p.get("button", ""),
                action=p.get("action", ""), fx=p.get("fx", ""), components=list(p.get("components", [])),
                hasDefault="default" in p, default=p.get("default"),
-               icon=p.get("icon", ""), isLink=bool(p.get("isLink", False)))
+               icon=p.get("icon", ""), isLink=bool(p.get("isLink", False)),
+               looks=list(p.get("looks", [])), colorParam=p.get("colorParam", ""))
     labels = list(p.get("optionLabels", out["options"]))
     # an enumeration with more values than labels (a file from an older version)
     out["optionLabels"] = [labels[i] if i < len(labels) else str(o) for i, o in enumerate(out["options"])]

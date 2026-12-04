@@ -595,9 +595,88 @@ GLOSS_SPECULAR = 0.9
 
 
 def _gloss_specular(percent, old):
+    """The highlight of a gloss: grey, or as tinted as before (a metal keeps its colour)."""
     level = GLOSS_SPECULAR * min(max(float(percent), 0.0), 100.0) / 100.0
-    alpha = tuple(old)[3:4] or (1.0,)
-    return (level, level, level) + alpha
+    old = tuple(old)
+    top = max(old[:3])
+    if top > 0.0 and top - min(old[:3]) > _TINT_TOLERANCE:
+        return tuple(level * c / top for c in old[:3]) + (old[3:4] or (1.0,))
+    return (level, level, level) + (old[3:4] or (1.0,))
+
+
+# Finish: a look in one click. Each one is a point of the gloss slider, a transparency and,
+# for metals, a highlight in the colour of the part.  Only FreeCAD's own material fields are
+# written, so a file looks the same without ShowRoom, and the finish of a part is read back
+# from them: nothing else is stored.
+FINISHES = (
+    dict(name='matte', label='Matte', gloss=0, transparency=0, metal=False,
+         tip='Matte: no highlight, like plaster or a raw casting.'),
+    dict(name='rubber', label='Rubber', gloss=10, transparency=0, metal=False,
+         tip='Rubber: a faint, wide sheen.'),
+    dict(name='satin', label='Satin', gloss=35, transparency=0, metal=False,
+         tip='Satin: a soft, wide highlight.'),
+    dict(name='glossy', label='Glossy', gloss=80, transparency=0, metal=False,
+         tip='Glossy: a small bright highlight, like painted or plastic parts.'),
+    dict(name='metal', label='Metal', gloss=65, transparency=0, metal=True,
+         tip='Metal: the highlight takes the colour of the part.'),
+    dict(name='glass', label='Glass', gloss=95, transparency=70, metal=False,
+         tip='Glass: see-through and very glossy.'),
+)
+_FINISH = {f['name']: f for f in FINISHES}
+FINISH_TEXTURE_NOTE = ('Shininess and finish do not show on the image of a texture, only on '
+                       'the faces without one.')
+_METAL_TINT = 0.7               # how much of the part's colour is in a metal's highlight
+_TINT_TOLERANCE = 0.01          # below this the highlight counts as grey
+_FINISH_TOLERANCE = 0.02        # float32 in FreeCAD's material, and the slider's rounding
+_FINISH_TIP = ('One click sets the shininess, the highlight and the transparency; the colour '
+               'stays. Moved by hand, the sliders make a finish of your own.')
+
+
+def _finish_specular(finish, diffuse, alpha=1.0):
+    level = GLOSS_SPECULAR * finish['gloss'] / 100.0
+    if not finish['metal']:
+        return (level, level, level, alpha)
+    tint = [_METAL_TINT * c + 1.0 - _METAL_TINT for c in tuple(diffuse)[:3]]
+    top = max(tint)
+    return tuple(level * c / top for c in tint) + (alpha,)
+
+
+def _apply_finish(m, finish):
+    """Shininess, highlight and transparency of the finish on the material ``m``."""
+    alpha = tuple(m.SpecularColor)[3:4] or (1.0,)
+    m.Shininess = _slider_to_shine(finish['gloss'])
+    m.SpecularColor = _finish_specular(finish, m.DiffuseColor, alpha[0])
+    m.Transparency = finish['transparency'] / 100.0
+
+
+def _finish_of(m):
+    """The name of the finish the material ``m`` has, '' for a look of its own."""
+    gloss = _shine_to_slider(m.Shininess)
+    for finish in FINISHES:
+        if abs(gloss - finish['gloss']) > 100.0 * _FINISH_TOLERANCE:
+            continue
+        if abs(float(m.Transparency) - finish['transparency'] / 100.0) > _FINISH_TOLERANCE:
+            continue
+        wanted = _finish_specular(finish, m.DiffuseColor)
+        if all(abs(a - b) <= _FINISH_TOLERANCE for a, b in zip(m.SpecularColor, wanted[:3])):
+            return finish['name']
+    return ''
+
+
+def _set_diffuse(m, color):
+    """A new colour; a metal's highlight follows it."""
+    metal = _finish_of(m) == 'metal'
+    alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
+    m.DiffuseColor = rgb(color) + (alpha,)
+    if metal:
+        m.SpecularColor = _finish_specular(_FINISH['metal'], m.DiffuseColor,
+                                           (tuple(m.SpecularColor)[3:4] or (1.0,))[0])
+
+
+def _finish_looks():
+    """What the Finish row draws for each finish."""
+    return [dict(name=f['name'], label=f['label'], tip=f['tip'], gloss=f['gloss'] / 100.0,
+                 clear=f['transparency'] / 100.0, metal=f['metal']) for f in FINISHES]
 
 SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=100,
              tip='0 % = matte, 100 % = glossy (a small bright highlight)')
@@ -899,8 +978,7 @@ class AppearanceModel(Model):
                     materials = list(vo.ShapeAppearance)
                     for m in materials:
                         if kind == 'color':
-                            alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
-                            setattr(m, name, rgb(value) + (alpha,))
+                            _set_diffuse(m, value)
                         else:
                             setattr(m, name, float(value))
                             if name == 'Shininess':
@@ -965,15 +1043,11 @@ class AppearanceModel(Model):
             if name == 'Shininess':
                 value = _slider_to_shine(value) * scale
             for vo, count, index in self._face_materials():
-                materials = list(vo.ShapeAppearance)
-                if len(materials) < count:              # one material for all: one per face
-                    materials = [_copy_material(materials[i] if i < len(materials) else materials[0])
-                                 for i in range(count)]
+                materials = _per_face(vo.ShapeAppearance, count)
                 for i in index:
                     m = materials[i]
                     if kind == 'color':
-                        alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
-                        m.DiffuseColor = rgb(value) + (alpha,)
+                        _set_diffuse(m, value)
                     else:
                         setattr(m, name, float(value) / scale)
                         if name == 'Shininess':
@@ -981,6 +1055,49 @@ class AppearanceModel(Model):
                 vo.ShapeAppearance = materials
                 _redraw_faces(vo)
         return param('Face' + name, label, kind, 'Shape', get, put, **extra)
+
+    def _finish_param(self):
+        """The Finish row: on the whole shape, or on the picked faces."""
+        faces = self.mode == 'faces'
+        views = [] if faces else self._view('ShapeAppearance')
+        if not faces and not views:
+            return None
+
+        def get():
+            if faces:
+                targets = self._face_materials()
+                if not targets:
+                    return ''
+                vo, _count, index = targets[0]
+                materials = vo.ShapeAppearance
+                return _finish_of(materials[index[0]] if index[0] < len(materials)
+                                  else materials[0])
+            return _finish_of(views[0].ShapeAppearance[0])
+
+        def put(value):
+            finish = _FINISH.get(value)
+            if finish is None:
+                return
+            if faces:
+                for vo, count, index in self._face_materials():
+                    materials = _per_face(vo.ShapeAppearance, count)
+                    for i in index:
+                        _apply_finish(materials[i], finish)
+                    vo.ShapeAppearance = materials
+                    _redraw_faces(vo)
+                return
+            for vo in views:
+                materials = list(vo.ShapeAppearance)
+                for m in materials:
+                    _apply_finish(m, finish)
+                vo.ShapeAppearance = materials
+                if vo.Transparency != finish['transparency']:
+                    vo.Transparency = finish['transparency']
+        return param('FaceFinish' if faces else 'MaterialFinish', 'Finish', 'finish', 'Shape',
+                     get, put, options=[f['name'] for f in FINISHES],
+                     optionLabels=[f['label'] for f in FINISHES], looks=_finish_looks(),
+                     colorParam='FaceDiffuseColor' if faces else 'MaterialDiffuseColor',
+                     tip=_FINISH_TIP)
 
     def _texture_rows_faces(self):
         first = self._first_face()
@@ -1018,10 +1135,15 @@ class AppearanceModel(Model):
             if self.faces:
                 ps += [self._face_material_param('DiffuseColor', 'Color', 'color',
                                                  presets=SHAPE_COLORS),
+                       self._finish_param(),
                        self._face_material_param('Transparency', 'Transparency', 'number',
                                                  min=0, max=100, step=5, unit='%', decimals=0,
                                                  hardMin=0, hardMax=100),
                        self._face_material_param('Shininess', 'Shininess', 'number', **SHINE)]
+                first = self._first_face()
+                if first and first['image']:
+                    ps.append(param('finishnote', FINISH_TEXTURE_NOTE, 'note', 'Shape', None,
+                                    None))
             ps.append(param('Texture', 'Texture', 'gallery', 'Texture', self._current,
                             self._set_texture, browseLabel='Your image…',
                             tip='The image for the selected faces; "None" gives them back '
@@ -1032,9 +1154,12 @@ class AppearanceModel(Model):
             rows = [r for r in rows if r.get('section') != 'Advanced']
             return [p for p in ps + rows + advanced if p is not None]
         ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
+              self._finish_param(),
               self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
                            step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100),
               self._material_param('Shininess', 'Shininess', 'number', **SHINE),
+              param('finishnote', FINISH_TEXTURE_NOTE, 'note', 'Shape', None, None)
+              if self._textured() else None,
               self._vparam('DisplayMode', 'Display mode', 'enum', 'Shape'),
               self._vparam('Lighting', 'Lighting', 'enum', 'Shape'),
               self._vparam('DrawStyle', 'Draw style', 'enum', 'Lines and points', collapsed=True),
@@ -1326,6 +1451,15 @@ class _FacePicker:
 
 SHAPE_COLORS = ['#cccccc', '#e59a40', '#3d7cc9', '#c94a3d', '#4f9d5a', '#2b2b2b']
 LINE_COLORS = ['#191919', '#ffffff', '#3d7cc9', '#c94a3d']
+
+
+def _per_face(materials, count):
+    """The materials of a shape, one per face (one material for all is split)."""
+    materials = list(materials)
+    if len(materials) < count:
+        materials = [_copy_material(materials[i] if i < len(materials) else materials[0])
+                     for i in range(count)]
+    return materials
 
 
 def _copy_material(m):
