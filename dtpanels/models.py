@@ -630,6 +630,7 @@ _TINT_TOLERANCE = 0.01          # below this the highlight counts as grey
 _FINISH_TOLERANCE = 0.02        # float32 in FreeCAD's material, and the slider's rounding
 _FINISH_TIP = ('One click sets the shininess, the highlight and the transparency; the colour '
                'stays. Moved by hand, the sliders make a finish of your own.')
+_FINISH_OWN = 'Your own finish, set by the sliders.'
 
 
 def _finish_specular(finish, diffuse, alpha=1.0):
@@ -1097,7 +1098,7 @@ class AppearanceModel(Model):
                      get, put, options=[f['name'] for f in FINISHES],
                      optionLabels=[f['label'] for f in FINISHES], looks=_finish_looks(),
                      colorParam='FaceDiffuseColor' if faces else 'MaterialDiffuseColor',
-                     tip=_FINISH_TIP)
+                     tip=_FINISH_TIP, special=_FINISH_OWN)
 
     def _texture_rows_faces(self):
         first = self._first_face()

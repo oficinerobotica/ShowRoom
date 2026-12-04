@@ -3,7 +3,7 @@
 // Finish: one tile per look (p.looks: {name, label, tip, gloss, clear, metal}), each a small
 // sphere drawn in the colour of the part (bridge.values[p.colorParam]). The value is the name
 // of the finish, "" when the sliders were moved by hand; the line under the tiles says what
-// the hovered or chosen finish does.
+// the hovered or chosen finish does (p.special when there is none).
 import QtQuick
 
 Item {
@@ -96,13 +96,17 @@ Item {
                 }
             }
         }
-        Text {
+        Text {      // always two lines high: a height that followed the text moved the panel under the mouse
             width: parent.width
+            height: twoLines.implicitHeight
             text: row.hovered >= 0 ? row.tipOf(row.hovered)
-                  : (row.chosen() >= 0 ? row.tipOf(row.chosen()) : p.tip)
+                  : (row.chosen() >= 0 ? row.tipOf(row.chosen()) : p.special)
             color: th.muted
             wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
             font.pixelSize: Math.round(11 * th.s); font.family: th.family
+            Text { id: twoLines; visible: false; text: "X\nX"; font: parent.font }
         }
     }
 }
