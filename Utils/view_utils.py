@@ -368,16 +368,33 @@ def _search(root, switches, annotations=False):
     if annotations:
         kinds.append((coin.SoAnnotation, lambda node: True))
     for kind, wanted in kinds:
+        # annotations can sit inside a node kit (the lock of a grounded joint is in
+        # FreeCAD's SoShapeScale): searched there too, and the whole kit is left out,
+        # since a kit's parts cannot be copied like the children of a group
+        into_kits = kind is coin.SoAnnotation
+        searching_kits = coin.SoBaseKit.isSearchingChildren()
         search = coin.SoSearchAction()
         search.setType(kind.getClassTypeId())
         search.setInterest(coin.SoSearchAction.ALL)
         search.setSearchingAll(True)
-        search.apply(root)
+        if into_kits:
+            coin.SoBaseKit.setSearchingChildren(True)
+        try:
+            search.apply(root)
+        finally:
+            coin.SoBaseKit.setSearchingChildren(searching_kits)
         paths = search.getPaths()
         for i in range(paths.getLength()):
-            tail = paths[i].getTail()
-            if wanted(tail):
-                found[node_address(tail)] = tail
+            path = paths[i]
+            tail = path.getTail()
+            if not wanted(tail):
+                continue
+            if into_kits:
+                for j in range(path.getLength()):
+                    if path.getNode(j).isOfType(coin.SoBaseKit.getClassTypeId()):
+                        tail = path.getNode(j)
+                        break
+            found[node_address(tail)] = tail
     above = set()
     for wrapper in found.values():
         above |= _groups_above(root, wrapper)

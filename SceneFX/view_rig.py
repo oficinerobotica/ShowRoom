@@ -513,6 +513,22 @@ def light_moved(doc):
         schedule_sync(doc)
 
 
+def _drop_casters(doc):
+    """Empty the shadow casters of ``doc`` until the next sync fills them again.
+
+    The casters share the view providers' nodes.  A new object (a joint of an
+    assembly, for one) can add an SoAnnotation inside a node already there, and
+    a frame drawn before the sync would meet it in the shadow map pass: a path
+    queued from there makes Coin crash (see ``geometry_nodes``).  No casters for
+    a moment means no shadows for a moment, never a crash."""
+    try:
+        mirrors = _mirrors.get(doc.Name)
+    except ReferenceError:
+        return
+    if mirrors is not None and mirrors.casters.getNumChildren():
+        mirrors.casters.removeAllChildren()
+
+
 # ---------------------------------------------------------------------- hooks
 class _DocumentObserver:
     """Anything that can add, remove or bring back a light triggers a sync."""
@@ -520,6 +536,7 @@ class _DocumentObserver:
     def slotCreatedObject(self, obj):
         pauses.created(obj)         # a new sketch: pause before Sketcher opens it
         view_utils.forget_copies()
+        _drop_casters(obj.Document)
         schedule_sync(obj.Document)
 
     def slotDeletedObject(self, obj):
