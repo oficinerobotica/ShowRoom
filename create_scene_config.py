@@ -17,6 +17,7 @@ AO_INTENSITY_LIMITS = (0.0, 4.0, 0.1)
 
 EFFECT_PROPERTIES = ('Shadows', 'ShadowDarkness', 'ShadowSoftness', 'ShadowQuality',
                      'AmbientOcclusion', 'AOIntensity', 'AORadius', 'AOQuality',
+                     'AOFromViewDepth',
                      'WhileNavigating', 'NavigationResumeDelay', 'ShadowCatcher')
 
 
@@ -91,6 +92,12 @@ class CreateSceneConfig(object):
                             "Number of samples and resolution of the effect")
             obj.AOQuality = AO_QUALITIES
             obj.AOQuality = prefs.get('DefAOQuality')
+        if 'AOFromViewDepth' not in pl:
+            obj.addProperty("App::PropertyBool", "AOFromViewDepth", "Ambient Occlusion",
+                            "Experimental: compute the occlusion from the depth the view has "
+                            "already drawn, instead of drawing the model a second time. Needs "
+                            "PySide6.QtOpenGL; the usual method is used where it is missing"
+                            ).AOFromViewDepth = False
         if 'WhileNavigating' not in pl:
             from SceneFX import navigation
             obj.addProperty("App::PropertyEnumeration", "WhileNavigating", "Performance",

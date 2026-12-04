@@ -17,6 +17,8 @@ SceneFX/              the effects in the 3D view
   shadows.py          real-time shadows (Coin's SoShadowGroup)
   shadow_catcher.py   shadow on an invisible ground
   ambient_occlusion.py
+  view_depth_ao.py    experimental: ambient occlusion from the view's own
+                      depth, raw OpenGL through PySide6.QtOpenGL
   navigation.py       what the effects do while the view moves
   pauses.py           effects paused around sketch editing, plane picking
   textures.py, texture_faces.py, texture_store.py, relief_maps.py

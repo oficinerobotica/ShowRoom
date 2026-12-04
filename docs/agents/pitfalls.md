@@ -95,6 +95,29 @@ before.
 - Changing a field notifies and redraws: compare before setting
   (`shadows._set_float`).
 
+## Raw OpenGL through PySide6.QtOpenGL
+
+- **Optional.** Debian and Ubuntu split it into `python3-pyside6.qtopengl`,
+  which FreeCAD doesn't require: always keep a path without it.
+- **Coin doesn't see what you change.** Save and restore everything:
+  `glPushAttrib(GL_ALL_ATTRIB_BITS)` / `glPopAttrib`, plus the current
+  program and both framebuffer bindings, which are not attribute state.
+- **Creating a `QOpenGLFramebufferObject` changes the bound framebuffer.**
+  Read the view's binding (`GL_DRAW_FRAMEBUFFER_BINDING`) before creating
+  anything, and bind with `glBindFramebuffer` rather than `fbo.bind()`,
+  which also changes what Qt thinks is current.
+- **The view draws into Qt's framebuffer, not 0**, and may be
+  multisampled (`GL_SAMPLES`): resolve with `glBlitFramebuffer` into a
+  `CombinedDepthStencil` framebuffer before copying its depth.
+- **PySide bindings with pointers don't work** (`glReadPixels`,
+  `glGetIntegerv(pname, array)`, `glGenTextures`): use the one-argument
+  `glGetIntegerv(pname)` and Qt's classes (`QOpenGLTexture`,
+  `QOpenGLFramebufferObject`, `QOpenGLShaderProgram`).
+- **Objects belong to a context.** Keep them per context and free them in
+  `aboutToBeDestroyed`, making the context current on a temporary
+  `QOffscreenSurface` (it has no surface by then); otherwise Qt warns
+  that the texture was not destroyed.
+
 ## Qt and PySide
 
 - **No Python exception may escape a Qt callback** (slot, timer, event

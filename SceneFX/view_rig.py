@@ -28,6 +28,7 @@ from pivy import coin
 
 from Utils import view_utils
 from SceneFX import shadows, ambient_occlusion, navigation, shadow_catcher, pauses
+from SceneFX import view_depth_ao
 
 LIGHTS_NAME = 'DisplayToolsLights'
 MAX_GL_LIGHTS = 8          # fixed-function OpenGL limit, FreeCAD's own lights included
@@ -63,6 +64,9 @@ class Settings:
         radius = getattr(cfg, 'AORadius', 0.0)
         self.ao_radius = float(getattr(radius, 'Value', radius))
         self.ao_quality = str(getattr(cfg, 'AOQuality', 'High'))
+        # experimental: occlusion from the view's own depth (view_depth_ao.py)
+        self.ao_view_depth = bool(getattr(cfg, 'AOFromViewDepth', False)) \
+            and view_depth_ao.usable()
         # the catcher redraws the model into a texture: it also waits while a
         # feature panel's preview is on screen (black view on some drivers)
         self.catcher = bool(getattr(cfg, 'ShadowCatcher', False)) and not navigation._editing \
@@ -102,7 +106,7 @@ class _Mirrors:
         self.caster_scene.ref()
 
 
-def mirrors_of(doc, view, casters=True):
+def mirrors_of(doc, view, casters=True, ao=True):
     """The mirror groups of ``doc``, brought up to date from ``view``.
 
     Transparent objects stay out of the ambient occlusion pass: it draws the
@@ -111,12 +115,16 @@ def mirrors_of(doc, view, casters=True):
 
     ``casters=False`` leaves the shadow casters as they are: the periodic check
     of the occlusion (``_watch``) has no use for them, and every change that
-    concerns them comes with a full sync."""
+    concerns them comes with a full sync.  ``ao=False`` empties the occlusion
+    group: ambient occlusion from the view's depth needs no copy of the model."""
     mirrors = _mirrors.get(doc.Name)
     if mirrors is None:
         mirrors = _mirrors[doc.Name] = _Mirrors()
-    view_utils.set_children(mirrors.ao, view_utils.geometry_nodes(view, doc, skip=('light',),
-                                                                  skip_transparent=True))
+    if ao:
+        view_utils.set_children(mirrors.ao, view_utils.geometry_nodes(
+            view, doc, skip=('light',), skip_transparent=True))
+    elif mirrors.ao.getNumChildren():
+        mirrors.ao.removeAllChildren()
     if casters:
         # no annotations in the shadow maps: they are drawn in the middle of the frame
         view_utils.set_children(mirrors.casters,
@@ -299,11 +307,22 @@ def _sync_ao(parts, settings, doc, mirrors):
             outer.removeChild(existing)
         return
 
+    reduced = settings.navigation_mode == navigation.MODE_REDUCE_AO
+    if settings.ao_view_depth:
+        wanted_signature = view_depth_ao.signature(settings.ao_quality, reduced)
+        if existing is not None:
+            if ambient_occlusion.current_signature(existing) == wanted_signature:
+                view_depth_ao.update(existing, radius, settings.ao_intensity)
+                return
+            outer.removeChild(existing)
+        outer.addChild(view_depth_ao.build(radius, settings.ao_intensity,
+                                           settings.ao_quality, reduced))
+        return
+
     width, height = view_utils.viewport_size(parts.view)
     if width < 8 or height < 8:
         return
     shrink = min(1.0, float(ambient_occlusion.MAX_TEXTURE) / max(width, height))
-    reduced = settings.navigation_mode == navigation.MODE_REDUCE_AO
     wanted_signature = ambient_occlusion.signature(
         max(int(width * shrink), 8), max(int(height * shrink), 8), camera, mirrors.ao,
         settings.ao_quality, reduced)
@@ -439,7 +458,7 @@ def sync_view(view, settings, lights, doc):
         _warn_once('nocaster',
                    "shadows are enabled but no directional or spot light has CastShadows set.")
 
-    mirrors = mirrors_of(doc, view)
+    mirrors = mirrors_of(doc, view, ao=not settings.ao_view_depth)
     _sync_shadows(parts, settings, casting, mirrors, doc)
     _sync_plain_lights(view_utils.SceneParts(view), plain)
     # the scene graph may just have been rearranged: look again
@@ -689,7 +708,8 @@ def _watch():
             for view in view_utils.views_of(doc):
                 if settings.ao and not busy:
                     _sync_ao(view_utils.SceneParts(view), settings, doc,
-                             mirrors_of(doc, view, casters=False))
+                             mirrors_of(doc, view, casters=False,
+                                        ao=not settings.ao_view_depth))
                 _sync_navigation(view, settings)
         except Exception:
             pass

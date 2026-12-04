@@ -228,6 +228,9 @@ class EffectsModel(Model):
                  unit='mm', special='Auto', hardMin=0),
             prop(c, 'AOQuality', 'Quality', 'enum', 'Ambient occlusion'),
         ]
+        if hasattr(c, 'AOFromViewDepth'):
+            ps.append(prop(c, 'AOFromViewDepth', 'From the view depth (experimental)', 'bool',
+                           'Ambient occlusion'))
         lights = lights_of(self.doc)
         if lights:
             for light in lights:
@@ -267,7 +270,7 @@ class EffectsModel(Model):
         if not (c.Shadows or c.ShadowCatcher):
             out += ['ShadowDarkness', 'ShadowSoftness', 'ShadowQuality']
         if not c.AmbientOcclusion:
-            out += ['AOIntensity', 'AORadius', 'AOQuality']
+            out += ['AOIntensity', 'AORadius', 'AOQuality', 'AOFromViewDepth']
         return out
 
     def info(self):
