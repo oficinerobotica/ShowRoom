@@ -62,6 +62,14 @@ LEVEL_SWITCH_NAME = ROOT_NAME + 'Level'
 MAX_SCREEN_RADIUS = 0.08
 # visibility ** (POWER * intensity): the darkness of the creases at intensity 1
 POWER = 1.5
+# Two scales from the same samples: the contacts, within CONTACT of the radius,
+# take the whole intensity, and the whole radius only BROAD_SHARE of it.  With
+# one radius for the whole scene, a radius that suits the parts is large next
+# to their small details (the teeth of a gear on a flat face), and the face
+# was darkened far out; now the darkest part stays close to the contact and
+# the wide halo is faint.
+CONTACT = 0.3
+BROAD_SHARE = 0.4
 
 MAX_TEXTURE = 8192   # SoSceneTexture2 sizes are 16 bit
 
@@ -137,6 +145,8 @@ OCCLUSION_FRAGMENT = FRAGMENT_HEADER + """
 #define DT_SLICES %(slices)d
 #define DT_STEPS %(steps)d
 #define DT_HALF_PI 1.5707963
+#define DT_CONTACT """ + repr(CONTACT) + """
+#define DT_BROAD_SHARE """ + repr(BROAD_SHARE) + """
 uniform sampler2D dt_depthTex;   // eye depth, facet normal (length 0 = background)
 uniform vec2 dt_texel;        // size of a depth texel in uv
 uniform float dt_radius;      // world units
@@ -159,11 +169,13 @@ vec3 eyeAt(vec2 uv, float depth) {
     return vec3(xe, ye, ze);
 }
 
-// sine of the highest rise above the plane of the face seen from C along
-// ``dir`` (uv, the whole radius); 0 where nothing rises.  A point counts less
-// the farther it is, and not at all beyond the radius.
-float rise(vec2 dir, vec3 C, vec3 n, float invR2, float jitter, float first) {
-    float best = 0.0;
+// sines of the highest rise above the plane of the face seen from C along
+// ``dir`` (uv, the whole radius): within the whole radius (x) and within the
+// contact radius (y); 0 where nothing rises.  A point counts less the farther
+// it is, and not at all beyond the radius.
+vec2 rise(vec2 dir, vec3 C, vec3 n, float invR2, float jitter, float first) {
+    vec2 best = vec2(0.0);
+    vec2 inv2 = vec2(invR2, invR2 / (DT_CONTACT * DT_CONTACT));
     for (int j = 0; j < DT_STEPS; j++) {
         float t = (float(j) + jitter) / float(DT_STEPS);
         t = first + (1.0 - first) * t * t;          // denser near the centre
@@ -172,9 +184,20 @@ float rise(vec2 dir, vec3 C, vec3 n, float invR2, float jitter, float first) {
         vec3 S = eyeAt(uv, q.r) - C;
         float ll = dot(S, S);
         if (dot(q.gba, q.gba) < 0.9 || ll <= 0.0) continue;    // background
-        best = max(best, dot(S, n) * inversesqrt(ll) * clamp(1.0 - ll * invR2, 0.0, 1.0));
+        best = max(best, dot(S, n) * inversesqrt(ll) * clamp(1.0 - ll * inv2, 0.0, 1.0));
     }
     return best;
+}
+
+// visible part of a slice between the horizons that the rises on its two
+// sides (sines) give, from the view ray: the plane of the face (a quarter
+// turn from the normal) raised by the angle of the highest point (seen within
+// the slice: the rise over the projected normal, ``inv`` = 1 / its length)
+float between(float r0, float r1, float angleN, float cosN, float sinN, float inv) {
+    float h1 = angleN + DT_HALF_PI - asin(min(r1 * inv, 1.0));
+    float h0 = angleN - DT_HALF_PI + asin(min(r0 * inv, 1.0));
+    return 0.25 * (2.0 * cosN + 2.0 * (h0 + h1) * sinN
+                   - cos(2.0 * h0 - angleN) - cos(2.0 * h1 - angleN));
 }
 
 // output: visibility, eye space normal x and y, eye depth.  The depth can be
@@ -216,6 +239,7 @@ void main() {
     float jitter = (mod((cell.y * 4.0 + cell.x) * 5.0 + 3.0, 16.0) + 0.5) / 16.0;
 
     float seen = 0.0;
+    float seenContact = 0.0;
     float unoccluded = 0.0;
     for (int i = 0; i < DT_SLICES; i++) {
         float phi = (float(i) + turn) * 3.1415927 / float(DT_SLICES);
@@ -232,19 +256,23 @@ void main() {
         vec2 reach = omega * ruv;
         // the first step at least one texel away from the centre
         float first = clamp(1.0 / length(reach / dt_texel), 0.0, 0.5);
-        // the horizons, from the view ray: the plane of the face (a quarter
-        // turn from the normal) raised by the angle of the highest point
-        // (seen within the slice: the rise over the projected normal)
         float inv = 1.0 / max(pl, 1e-6);
-        float h1 = angleN + DT_HALF_PI - asin(min(rise(reach, C, n, invR2, jitter, first) * inv, 1.0));
-        float h0 = angleN - DT_HALF_PI + asin(min(rise(-reach, C, n, invR2, jitter, first) * inv, 1.0));
         float sinN = sin(angleN);
-        seen += pl * 0.25 * (2.0 * cosN + 2.0 * (h0 + h1) * sinN
-                             - cos(2.0 * h0 - angleN) - cos(2.0 * h1 - angleN));
+        vec2 r1 = rise(reach, C, n, invR2, jitter, first);
+        vec2 r0 = rise(-reach, C, n, invR2, jitter, first);
+        seen += pl * between(r0.x, r1.x, angleN, cosN, sinN, inv);
+        seenContact += pl * between(r0.y, r1.y, angleN, cosN, sinN, inv);
         unoccluded += pl * (cosN + angleN * sinN);     // the same, both horizons flat
     }
-    float visibility = clamp(seen / max(unoccluded, 1e-6), 0.0, 1.0);
-    visibility = pow(visibility, %(power)s * max(dt_intensity, 0.0));
+    // (not quite 0: pow(0, 0) is undefined)
+    float broad = clamp(seen / max(unoccluded, 1e-6), 1e-4, 1.0);
+    float contact = clamp(seenContact / max(unoccluded, 1e-6), 1e-4, 1.0);
+    // the contact scale counts once it covers a few texels; seen from far
+    // away it has no samples left, and the whole radius takes all the
+    // intensity again, as with a single scale
+    float share = smoothstep(1.5, 4.0, DT_CONTACT * max(ruv.x / dt_texel.x, ruv.y / dt_texel.y));
+    float k = %(power)s * max(dt_intensity, 0.0);
+    float visibility = pow(contact, k * share) * pow(broad, k * mix(1.0, DT_BROAD_SHARE, share));
     gl_FragColor = vec4(visibility, stored, -C.z);
 }
 """
