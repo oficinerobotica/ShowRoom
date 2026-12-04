@@ -34,13 +34,19 @@ How a change is made, checked and handed over.
 
 ## Git
 
-- The maintainer creates branches, commits, merges and pushes.
-- An assistant may run read-only git only (`status`, `log`, `diff`,
-  `show`), with `--no-optional-locks` in a shared working copy.
-- Hand over with a suggested commit message: a short imperative subject
-  (`area: what changed`), a body saying why, wrapped at 72 columns.
-- A user-visible change gets a line in `CHANGELOG.md`; a release bumps
-  `package.xml`'s version and date.
+- The maintainer creates branches, merges and pushes. `main` is the
+  published version; `textures` and `panels` hold work in progress.
+- An assistant hands each change over as a patch (`git format-patch`),
+  one per topic, numbered in the order they apply, with a single-line
+  command for the maintainer, for example
+  `cd ~/Progetti/ShowRoom && git checkout textures && git am ~/Scaricati/0001-....patch`.
+  The command never pushes: the maintainer pushes after trying the
+  change in FreeCAD.
+- Commit messages: a short imperative subject (`Area: what changed`),
+  a body saying why and how it was verified, wrapped at 72 columns.
+- A user-visible change gets a line in `CHANGELOG.md` at release time;
+  a release bumps `package.xml`'s version and date. Releases and
+  version bumps happen only when the maintainer asks.
 
 ## Files that stay out of the repository
 
@@ -53,6 +59,7 @@ How a change is made, checked and handed over.
 ## Reporting back
 
 - Lead with the outcome, then what changed, then what is left.
-- State how it was verified: unit tests, `freecadcmd`, or a running
-  FreeCAD. Never imply a GUI check that didn't happen.
+- State how it was verified: unit tests, `freecadcmd`, FreeCAD under
+  xvfb with software rendering, or the maintainer's FreeCAD. Never imply
+  a check that didn't happen.
 - Name anything you noticed but did not change.

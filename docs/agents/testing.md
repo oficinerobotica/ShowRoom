@@ -36,8 +36,15 @@ are the natural next step once there is code held to them.
   with the attributes the code reads.
 - **Headless FreeCAD**: `QT_QPA_PLATFORM=offscreen freecadcmd` for
   document behaviour. No 3D view there.
-- **Running FreeCAD**: the only check for what the view shows and for
-  crashes. Say when this wasn't done.
+- **FreeCAD with a view, without a screen**: FreeCAD from conda-forge
+  run under `xvfb-run` with a script (`freecad script.py`) that builds a
+  document, sets the scene folder, moves the camera or drags parts with
+  Qt mouse events, and logs to a file. Software rendering (llvmpipe):
+  good for crashes, redraw loops and timings relative to each other, not
+  for what a graphics card costs. Run it under `gdb -batch -ex run -ex bt`
+  to get the native stack.
+- **The maintainer's FreeCAD**: the only check for what the view looks
+  like on real hardware. Say when this wasn't done.
 
 ## Good tests here
 
@@ -64,4 +71,8 @@ not every time.
    the crash goes away three times in a row.
 4. **For corruption, use a memory checker** (valgrind) rather than more
    bisection: it reports the first bad write.
-5. Record what was learned in [pitfalls](pitfalls.md).
+5. **Find who queued a delayed path.** With symbols from Coin, a gdb
+   breakpoint on `SoGLRenderAction::addDelayedPath` with `bt` shows
+   whether a path was queued from inside a pass
+   (`SoSceneTexture2P::updateFrameBuffer` in the stack).
+6. Record what was learned in [pitfalls](pitfalls.md).

@@ -8,6 +8,9 @@ written entirely in Python on FreeCAD's Coin scene graph, with Qt Quick
 
 These files tell an assistant, or a new contributor, how code here is
 written, how the interface behaves, and what has already gone wrong.
+They describe ShowRoom 1.4.0. `main` is the published version; work in
+progress lives on other branches (`textures`, `panels`) and reaches
+`main` with a release.
 
 Read this file first, then the guide for the task at hand:
 
@@ -28,11 +31,14 @@ the crashes it avoids).
 1. **Never crash FreeCAD.** A display effect is optional; FreeCAD and the
    user's work are not. Prefer an effect that quietly turns itself off,
    with a line in the Report view, to one that can take FreeCAD down.
-2. **Addon, not fork.** Never require a change to FreeCAD. New effects add
-   their own nodes beside FreeCAD's and never reshape, traverse or mirror
-   FreeCAD's nodes (the older effects that do are known risks, see
-   [pitfalls](docs/agents/pitfalls.md)); put back anything borrowed; leave
-   no trace when an effect is switched off or ShowRoom is removed.
+2. **Addon, not fork.** Never require a change to FreeCAD. A new effect
+   adds its own nodes beside FreeCAD's and doesn't reshape FreeCAD's
+   nodes. The shadows, the shadow catcher and ambient occlusion draw from
+   FreeCAD's nodes held in a second parent ("mirrors"): every crash this
+   caused, and the guard against it, is in
+   [pitfalls](docs/agents/pitfalls.md); keep those guards. Put back
+   anything borrowed; leave no trace when an effect is switched off or
+   ShowRoom is removed.
 3. **Qt Quick first.** New interface is QML in `dtpanels/qml`. QtWidgets
    only where FreeCAD requires a widget (a task dialog's form, a
    preferences page), kept as thin as possible.
@@ -41,14 +47,22 @@ the crashes it avoids).
    later event-loop turn.
 5. **Short, self-explanatory code.** Names over comments; comments only
    for what the code cannot say (usually *why*). No magic numbers. Fewer
-   lines when it costs no clarity. Fully typed.
+   lines when it costs no clarity. New modules fully typed (the existing
+   code is not yet, see [code style](docs/agents/code-style.md)).
 6. **Priorities when they conflict:** stability, then performance, then
    readability, then Pythonic idiom. If an optimisation costs readability
    or lines, present the trade-off and let the maintainer decide.
-7. **The maintainer runs git.** Do not commit, push, merge or switch
-   branches. Suggest a commit message instead.
+7. **The maintainer runs git.** Hand changes over as patches made with
+   `git format-patch`, one per topic, with the one-line command to apply
+   them (`git am`). The maintainer applies, tries them in FreeCAD and
+   only then pushes: never push, and never put a push in the commands.
+   No version bump and no release unless the maintainer asks.
 8. **A fix that didn't work is reverted** before the next attempt. Never
    stack speculative fixes; find the cause first (see
    [testing](docs/agents/testing.md), "Chasing a crash").
 9. **Say what was and wasn't verified.** Headless tests are not a running
-   FreeCAD; say which one you used.
+   FreeCAD, and FreeCAD with software rendering (llvmpipe) is not the
+   maintainer's graphics card; say which one you used.
+10. **Talk to the maintainer in Italian.** Code, comments, commit
+    messages, the changelog and the README are in English. Text the
+    public reads (issues, pull requests, release notes) is calm and plain.

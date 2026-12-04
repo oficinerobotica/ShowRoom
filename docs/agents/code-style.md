@@ -11,6 +11,12 @@ When these conflict, present the options and let the maintainer choose.
 
 ## Python
 
+The rules below are the standard for new and rewritten modules. The code
+of 1.4.0 doesn't meet them yet (no type hints, no
+`from __future__ import annotations`, lines up to about 100 columns): bring
+a module up to them when it is rewritten for a reason, never in a change
+that also does something else.
+
 - Python 3.11, `from __future__ import annotations` in every module.
 - **Fully typed.** mypy runs with `disallow_untyped_defs`. FreeCAD and
   pivy objects are `Any`; don't invent stubs for them.

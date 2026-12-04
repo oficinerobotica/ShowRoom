@@ -49,6 +49,10 @@ predictable, and never in the way of modelling.
 - **Segmented control** for a few choices (Low / Medium / High);
   **dropdown** for longer lists.
 - Labels are short; explanation goes in a tooltip.
+- **One control per idea.** Where several values move together (gloss
+  and specular colour), offer one slider, not one per value.
+- Clicking empty space in the view must not throw away a selection a
+  panel is working on (the faces picked in the Appearance panel).
 - A value that can't be changed in the current mode is hidden, not shown
   disabled, unless seeing it helps (then read-only).
 
