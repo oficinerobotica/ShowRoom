@@ -36,7 +36,8 @@ class ShowRoomWorkbench(Workbench):
 
     def Activated(self):
         import FreeCAD
-        for module in ("SceneFX.textures", "dtpanels.overlay", "SceneFX.autoscene"):
+        for module in ("SceneFX.textures", "SceneFX.reflections", "dtpanels.overlay",
+                       "SceneFX.autoscene"):
             try:
                 __import__(module, fromlist=["install"]).install()
             except Exception as error:
@@ -111,7 +112,8 @@ def _startServices():
         bridge.quick_usable()
     except Exception:
         pass
-    for module, label in (("SceneFX.textures", "textures"), ("dtpanels.overlay", "in-view light panel"),
+    for module, label in (("SceneFX.textures", "textures"), ("SceneFX.reflections", "reflections"),
+                          ("dtpanels.overlay", "in-view light panel"),
                           ("SceneFX.autoscene", "automatic scene"),
                           ("dtpanels.floating", "floating properties panel"),
                           ("SpaceNav.orbit_selection", "SpaceMouse rotate around selection"),

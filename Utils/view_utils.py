@@ -279,6 +279,24 @@ def _see_through(obj):
         return False
 
 
+# Nodes drawn over the model that the passes drawing the model again (shadow
+# maps, ambient occlusion) leave out: {address: node}.  The reflections
+# blend a shaded copy over the faces; in a pass that writes depths their
+# shader would write colours.
+_overlays = {}
+
+
+def add_overlay(node):
+    """Leave ``node`` out of the shadow and ambient occlusion passes."""
+    _overlays[node_address(node)] = node
+    forget_copies()
+
+
+def drop_overlay(node):
+    if _overlays.pop(node_address(node), None) is not None:
+        forget_copies()
+
+
 def transparent_switches():
     """The display-mode switches of the see-through objects, in every document, as
     {address: node}: a link shows the switch of the object it links to (often in
@@ -515,6 +533,7 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
         return []
     helpers = helper_roots(doc)
     clear = transparent_switches() if skip_transparent else {}
+    clear.update(_overlays)
     nodes = []
 
     def collect(group):
