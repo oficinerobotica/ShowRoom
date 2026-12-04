@@ -167,7 +167,6 @@ Rectangle {
                     : modelData.kind === "color" ? "ColorRow.qml"
                     : modelData.kind === "vector" ? "VectorRow.qml"
                     : modelData.kind === "gallery" ? "GalleryRow.qml"
-                    : modelData.kind === "finish" ? "FinishRow.qml"
                     : modelData.kind === "light" ? "LightRow.qml"
                     : modelData.kind === "note" ? "NoteRow.qml"
                     : (modelData.kind === "text" || modelData.kind === "native") ? "TextRow.qml"

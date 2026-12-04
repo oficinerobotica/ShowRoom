@@ -592,6 +592,7 @@ def _slider_to_shine(percent):
 # a gloss: the highlight also gets weaker towards 0 (SpecularColor), so that left is
 # matte and right is glossy.  FreeCAD's own Shininess property is left as it is.
 GLOSS_SPECULAR = 0.9
+_TINT_TOLERANCE = 0.01          # a highlight greyer than this is grey
 
 
 def _gloss_specular(percent, old):
@@ -604,80 +605,117 @@ def _gloss_specular(percent, old):
     return (level, level, level) + (old[3:4] or (1.0,))
 
 
-# Finish: a look in one click. Each one is a point of the gloss slider, a transparency and,
-# for metals, a highlight in the colour of the part.  Only FreeCAD's own material fields are
-# written, so a file looks the same without ShowRoom, and the finish of a part is read back
-# from them: nothing else is stored.
-FINISHES = (
-    dict(name='matte', label='Matte', gloss=0, transparency=0, metal=False,
-         tip='Matte: no highlight, like plaster or a raw casting.'),
-    dict(name='rubber', label='Rubber', gloss=10, transparency=0, metal=False,
-         tip='Rubber: a faint, wide sheen.'),
-    dict(name='satin', label='Satin', gloss=35, transparency=0, metal=False,
-         tip='Satin: a soft, wide highlight.'),
-    dict(name='glossy', label='Glossy', gloss=80, transparency=0, metal=False,
-         tip='Glossy: a small bright highlight, like painted or plastic parts.'),
-    dict(name='metal', label='Metal', gloss=65, transparency=0, metal=True,
-         tip='Metal: the highlight takes the colour of the part.'),
-    dict(name='glass', label='Glass', gloss=95, transparency=70, metal=False,
-         tip='Glass: see-through and very glossy.'),
+# Materials: a look in one click, like the appearances of other CAD programs.  Each one
+# has its usual colour and a character that the colour does not change: how dark the
+# colour is drawn (kd: metals are mostly their highlight), how strong and how small the
+# highlight is, whether the highlight takes the colour (tint: metals), the light it
+# takes everywhere (ambient), its transparency and how much of the studio it reflects
+# (see SceneFX.reflections).  Only FreeCAD's own material fields are written, and the
+# reflection; the material of a part is read back from those values.
+MATERIALS = (
+    dict(name='matte_plastic', label='Matte plastic', color=(0.24, 0.49, 0.79), kd=0.95,
+         specular=0.06, tint=0.0, shininess=0.05, ambient=0.2, transparency=0, reflection=0,
+         tip='Matte plastic: the colour as it is, a faint wide sheen.'),
+    dict(name='glossy_plastic', label='Glossy plastic', color=(0.75, 0.15, 0.12), kd=0.9,
+         specular=0.75, tint=0.0, shininess=0.55, ambient=0.2, transparency=0, reflection=10,
+         tip='Glossy plastic: small bright white highlights.'),
+    dict(name='abs', label='ABS', color=(0.16, 0.16, 0.17), kd=1.0, specular=0.22, tint=0.0,
+         shininess=0.10, ambient=0.2, transparency=0, reflection=0,
+         tip='ABS: satin, a soft white sheen.'),
+    dict(name='rubber', label='Rubber', color=(0.09, 0.09, 0.09), kd=1.0, specular=0.06,
+         tint=0.0, shininess=0.02, ambient=0.1, transparency=0, reflection=0,
+         tip='Rubber: dark and dull, almost no highlight.'),
+    dict(name='matte_metal', label='Matte metal', color=(0.78, 0.79, 0.80), kd=0.55,
+         specular=0.55, tint=0.6, shininess=0.10, ambient=0.25, transparency=0, reflection=25,
+         tip='Matte metal: brushed or blasted, a wide sheen and a blurred reflection.'),
+    dict(name='polished_metal', label='Polished metal', color=(0.78, 0.79, 0.80), kd=0.42,
+         specular=1.0, tint=0.3, shininess=0.85, ambient=0.35, transparency=0, reflection=60,
+         tip='Polished metal: the room around shows in it.'),
+    dict(name='anodized', label='Anodized', color=(0.20, 0.40, 0.75), kd=0.55, specular=0.6,
+         tint=0.8, shininess=0.20, ambient=0.25, transparency=0, reflection=15,
+         tip='Anodized aluminium: a coloured metal with a soft sheen.'),
+    dict(name='brass', label='Brass', color=(0.85, 0.68, 0.32), kd=0.55, specular=1.0,
+         tint=1.0, shininess=0.6, ambient=0.3, transparency=0, reflection=50,
+         tip='Brass: highlights and reflections take the colour of the metal.'),
+    dict(name='copper', label='Copper', color=(0.85, 0.48, 0.32), kd=0.5, specular=1.0,
+         tint=1.0, shininess=0.6, ambient=0.3, transparency=0, reflection=50,
+         tip='Copper: a warm metal, tinted reflections.'),
+    dict(name='glass', label='Glass', color=(0.75, 0.88, 0.92), kd=0.6, specular=1.0,
+         tint=0.0, shininess=0.9, ambient=0.2, transparency=75, reflection=30,
+         tip='Glass: see-through, very glossy, reflects the room.'),
 )
-_FINISH = {f['name']: f for f in FINISHES}
-FINISH_TEXTURE_NOTE = ('Shininess and finish do not show on the image of a texture, only on '
-                       'the faces without one.')
-_METAL_TINT = 0.7               # how much of the part's colour is in a metal's highlight
-_TINT_TOLERANCE = 0.01          # below this the highlight counts as grey
-_FINISH_TOLERANCE = 0.02        # float32 in FreeCAD's material, and the slider's rounding
-_FINISH_TIP = ('One click sets the shininess, the highlight and the transparency; the colour '
-               'stays. Moved by hand, the sliders make a finish of your own.')
-_FINISH_OWN = 'Your own finish, set by the sliders.'
+_MATERIAL = {m['name']: m for m in MATERIALS}
+MATERIALS_DIR = os.path.join(resources_path, 'Materials')
+_MATERIAL_TOLERANCE = 0.02      # float32 in FreeCAD's material, rounding of the colour
+MATERIAL_TEXTURE_NOTE = ('The material does not show on the image of a texture, only on '
+                         'the faces without one.')
+MATERIAL_FACES_NOTE = 'Reflections show on whole bodies only, not on single faces.'
 
 
-def _finish_specular(finish, diffuse, alpha=1.0):
-    level = GLOSS_SPECULAR * finish['gloss'] / 100.0
-    if not finish['metal']:
-        return (level, level, level, alpha)
-    tint = [_METAL_TINT * c + 1.0 - _METAL_TINT for c in tuple(diffuse)[:3]]
-    top = max(tint)
-    return tuple(level * c / top for c in tint) + (alpha,)
+def _material_fields(material, base):
+    """FreeCAD's material fields for ``material`` in the colour ``base`` (r, g, b)."""
+    base = tuple(min(max(float(c), 0.0), 1.0) for c in tuple(base)[:3])
+    top = max(base) or 1.0
+    tint = material['tint']
+    specular = tuple(material['specular'] * ((1.0 - tint) + tint * c / top) for c in base)
+    ambient = (tuple(material['ambient'] * c for c in base) if tint
+               else (material['ambient'],) * 3)
+    return dict(DiffuseColor=tuple(material['kd'] * c for c in base),
+                SpecularColor=specular, AmbientColor=ambient,
+                Shininess=material['shininess'], Transparency=material['transparency'] / 100.0)
 
 
-def _apply_finish(m, finish):
-    """Shininess, highlight and transparency of the finish on the material ``m``."""
-    alpha = tuple(m.SpecularColor)[3:4] or (1.0,)
-    m.Shininess = _slider_to_shine(finish['gloss'])
-    m.SpecularColor = _finish_specular(finish, m.DiffuseColor, alpha[0])
-    m.Transparency = finish['transparency'] / 100.0
+def _apply_material(m, material, base=None):
+    """``material`` on the FreeCAD material ``m``, in its usual colour or in ``base``."""
+    fields = _material_fields(material, base if base is not None else material['color'])
+    for name, value in fields.items():
+        if name.endswith('Color'):
+            alpha = tuple(getattr(m, name))[3:4] or (1.0,)
+            value = tuple(value) + alpha
+        setattr(m, name, value)
 
 
-def _finish_of(m):
-    """The name of the finish the material ``m`` has, '' for a look of its own."""
-    gloss = _shine_to_slider(m.Shininess)
-    for finish in FINISHES:
-        if abs(gloss - finish['gloss']) > 100.0 * _FINISH_TOLERANCE:
+def _material_of(m):
+    """The material ``m`` shows, or None for a look of its own."""
+    diffuse = tuple(m.DiffuseColor)[:3]
+    for material in MATERIALS:
+        base = tuple(min(c / material['kd'], 1.0) for c in diffuse)
+        wanted = _material_fields(material, base)
+        if abs(float(m.Shininess) - wanted['Shininess']) > _MATERIAL_TOLERANCE:
             continue
-        if abs(float(m.Transparency) - finish['transparency'] / 100.0) > _FINISH_TOLERANCE:
+        if abs(float(m.Transparency) - wanted['Transparency']) > _MATERIAL_TOLERANCE:
             continue
-        wanted = _finish_specular(finish, m.DiffuseColor)
-        if all(abs(a - b) <= _FINISH_TOLERANCE for a, b in zip(m.SpecularColor, wanted[:3])):
-            return finish['name']
-    return ''
+        if all(abs(a - b) <= _MATERIAL_TOLERANCE
+               for name in ('SpecularColor', 'AmbientColor')
+               for a, b in zip(tuple(getattr(m, name))[:3], wanted[name])):
+            return material
+    return None
+
+
+def _base_color(m):
+    """The colour the Color row shows: the material's own colour, before it is darkened."""
+    material = _material_of(m)
+    diffuse = tuple(m.DiffuseColor)[:3]
+    if material is None:
+        return diffuse
+    return tuple(min(c / material['kd'], 1.0) for c in diffuse)
 
 
 def _set_diffuse(m, color):
-    """A new colour; a metal's highlight follows it."""
-    metal = _finish_of(m) == 'metal'
-    alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
-    m.DiffuseColor = rgb(color) + (alpha,)
-    if metal:
-        m.SpecularColor = _finish_specular(_FINISH['metal'], m.DiffuseColor,
-                                           (tuple(m.SpecularColor)[3:4] or (1.0,))[0])
+    """A new colour; a material keeps its character (and its own shininess and
+    transparency, if they were changed by hand they are not recognised: colour only)."""
+    material = _material_of(m)
+    if material is None:
+        alpha = m.DiffuseColor[3] if len(m.DiffuseColor) > 3 else 1.0
+        m.DiffuseColor = rgb(color) + (alpha,)
+    else:
+        _apply_material(m, material, rgb(color))
 
 
-def _finish_looks():
-    """What the Finish row draws for each finish."""
-    return [dict(name=f['name'], label=f['label'], tip=f['tip'], gloss=f['gloss'] / 100.0,
-                 clear=f['transparency'] / 100.0, metal=f['metal']) for f in FINISHES]
+def _material_url(name):
+    path = os.path.join(MATERIALS_DIR, name + '.png')
+    return _url(path) if os.path.isfile(path) else ''
+
 
 SHINE = dict(min=0, max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=100,
              tip='0 % = matte, 100 % = glossy (a small bright highlight)')
@@ -906,7 +944,8 @@ class AppearanceModel(Model):
         current = self._current()
         if current and all(item['name'] != current for item in items):
             items.append(dict(name=current, label='Custom', url=_url(current)))
-        return {'Texture': items}
+        materials = self._material_items()
+        return {'Texture': items, 'Material': materials, 'FaceMaterial': materials}
 
     def _set_texture(self, value):
         from SceneFX import textures
@@ -954,7 +993,7 @@ class AppearanceModel(Model):
         extra.setdefault('tip', first.getDocumentationOfProperty(name) or '')
         return param(name, label, kind, section, get, put, **extra)
 
-    def _material_param(self, name, label, kind, **extra):
+    def _material_param(self, name, label, kind, section='Shape', **extra):
         """A field of the shape material (all faces), falling back to ShapeColor."""
         views = self._view('ShapeAppearance')
         legacy = self._view('ShapeColor') if not views else []
@@ -967,6 +1006,8 @@ class AppearanceModel(Model):
                 value = getattr(material, name)
                 if name == 'Shininess':
                     return _shine_to_slider(value)
+                if name == 'DiffuseColor':
+                    return hex_color(_base_color(material))
                 return hex_color(value) if kind == 'color' else float(value)
             return hex_color(legacy[0].ShapeColor) if kind == 'color' else 0.0
 
@@ -985,12 +1026,14 @@ class AppearanceModel(Model):
                             if name == 'Shininess':
                                 m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                     vo.ShapeAppearance = materials
+                from SceneFX import reflections     # the tint and blur of the reflection
+                reflections.schedule(self.owners[0].Document if self.owners else None)
             elif kind == 'color':
                 for vo in legacy:
                     vo.ShapeColor = rgb(value)
         if legacy and kind != 'color':
             return None
-        return param('Material' + name, label, kind, 'Shape', get, put, **extra)
+        return param('Material' + name, label, kind, section, get, put, **extra)
 
     def mode_buttons(self):
         return [dict(name='mode:body', label='Body', active=self.mode == 'object'),
@@ -1024,7 +1067,7 @@ class AppearanceModel(Model):
                 out.append((vo, count, index))
         return out
 
-    def _face_material_param(self, name, label, kind, **extra):
+    def _face_material_param(self, name, label, kind, section='Shape', **extra):
         scale = 100.0 if name == 'Transparency' else 1.0
 
         def get():
@@ -1037,6 +1080,8 @@ class AppearanceModel(Model):
             value = getattr(m, name)
             if name == 'Shininess':
                 return _shine_to_slider(value)
+            if name == 'DiffuseColor':
+                return hex_color(_base_color(m))
             return hex_color(value) if kind == 'color' else float(value) * scale
 
         def put(value):
@@ -1055,10 +1100,10 @@ class AppearanceModel(Model):
                             m.SpecularColor = _gloss_specular(percent, m.SpecularColor)
                 vo.ShapeAppearance = materials
                 _redraw_faces(vo)
-        return param('Face' + name, label, kind, 'Shape', get, put, **extra)
+        return param('Face' + name, label, kind, section, get, put, **extra)
 
-    def _finish_param(self):
-        """The Finish row: on the whole shape, or on the picked faces."""
+    def _material_gallery_param(self):
+        """The Material gallery: on the whole shape, or on the picked faces."""
         faces = self.mode == 'faces'
         views = [] if faces else self._view('ShapeAppearance')
         if not faces and not views:
@@ -1071,34 +1116,57 @@ class AppearanceModel(Model):
                     return ''
                 vo, _count, index = targets[0]
                 materials = vo.ShapeAppearance
-                return _finish_of(materials[index[0]] if index[0] < len(materials)
-                                  else materials[0])
-            return _finish_of(views[0].ShapeAppearance[0])
+                m = materials[index[0]] if index[0] < len(materials) else materials[0]
+            else:
+                m = views[0].ShapeAppearance[0]
+            material = _material_of(m)
+            return material['name'] if material else ''
 
         def put(value):
-            finish = _FINISH.get(value)
-            if finish is None:
+            from SceneFX import reflections
+            material = _MATERIAL.get(value)
+            if material is None:
                 return
             if faces:
                 for vo, count, index in self._face_materials():
                     materials = _per_face(vo.ShapeAppearance, count)
                     for i in index:
-                        _apply_finish(materials[i], finish)
+                        _apply_material(materials[i], material)
                     vo.ShapeAppearance = materials
                     _redraw_faces(vo)
                 return
             for vo in views:
                 materials = list(vo.ShapeAppearance)
                 for m in materials:
-                    _apply_finish(m, finish)
+                    _apply_material(m, material)
                 vo.ShapeAppearance = materials
-                if vo.Transparency != finish['transparency']:
-                    vo.Transparency = finish['transparency']
-        return param('FaceFinish' if faces else 'MaterialFinish', 'Finish', 'finish', 'Shape',
-                     get, put, options=[f['name'] for f in FINISHES],
-                     optionLabels=[f['label'] for f in FINISHES], looks=_finish_looks(),
-                     colorParam='FaceDiffuseColor' if faces else 'MaterialDiffuseColor',
-                     tip=_FINISH_TIP, special=_FINISH_OWN)
+                if vo.Transparency != material['transparency']:
+                    vo.Transparency = material['transparency']
+            for owner in self.owners:
+                reflections.set_strength(owner, material['reflection'])
+        return param('FaceMaterial' if faces else 'Material', 'Material', 'gallery', 'Material',
+                     get, put, browse=False,
+                     special='A look of your own: the values were changed by hand.',
+                     tip='Click a material; Color then changes its colour, not its character')
+
+    def _reflection_param(self):
+        """How much of the studio a part reflects (SceneFX.reflections)."""
+        from SceneFX import reflections
+        if self.mode == 'faces' or not self.owners:
+            return None
+
+        def put(value):
+            for owner in self.owners:
+                reflections.set_strength(owner, value)
+        return param('Reflection', 'Reflection', 'number', 'Shape',
+                     lambda: 100.0 * reflections.strength_of(self.owners[0]), put, min=0,
+                     max=100, step=5, unit='%', decimals=0, hardMin=0, hardMax=100,
+                     tip='How much of the room around shows in the surface (shiny metals, '
+                         'glass); 0 = none')
+
+    def _material_items(self):
+        return [dict(name=m['name'], label=m['label'], url=_material_url(m['name']),
+                     tip=m['tip']) for m in MATERIALS]
 
     def _texture_rows_faces(self):
         first = self._first_face()
@@ -1134,17 +1202,18 @@ class AppearanceModel(Model):
         ps = []
         if self.mode == 'faces':
             if self.faces:
-                ps += [self._face_material_param('DiffuseColor', 'Color', 'color',
-                                                 presets=SHAPE_COLORS),
-                       self._finish_param(),
-                       self._face_material_param('Transparency', 'Transparency', 'number',
-                                                 min=0, max=100, step=5, unit='%', decimals=0,
-                                                 hardMin=0, hardMax=100),
-                       self._face_material_param('Shininess', 'Shininess', 'number', **SHINE)]
+                ps += [self._material_gallery_param(),
+                       self._face_material_param('DiffuseColor', 'Color', 'color', 'Material',
+                                                 presets=SHAPE_COLORS)]
                 first = self._first_face()
                 if first and first['image']:
-                    ps.append(param('finishnote', FINISH_TEXTURE_NOTE, 'note', 'Shape', None,
-                                    None))
+                    ps.append(param('materialnote', MATERIAL_TEXTURE_NOTE, 'note', 'Material',
+                                    None, None))
+                ps += [self._face_material_param('Transparency', 'Transparency', 'number',
+                                                 min=0, max=100, step=5, unit='%', decimals=0,
+                                                 hardMin=0, hardMax=100, collapsed=True),
+                       self._face_material_param('Shininess', 'Shininess', 'number', **SHINE),
+                       param('facesnote', MATERIAL_FACES_NOTE, 'note', 'Shape', None, None)]
             ps.append(param('Texture', 'Texture', 'gallery', 'Texture', self._current,
                             self._set_texture, browseLabel='Your image…',
                             tip='The image for the selected faces; "None" gives them back '
@@ -1154,13 +1223,16 @@ class AppearanceModel(Model):
             advanced = [r for r in rows if r.get('section') == 'Advanced']
             rows = [r for r in rows if r.get('section') != 'Advanced']
             return [p for p in ps + rows + advanced if p is not None]
-        ps += [self._material_param('DiffuseColor', 'Color', 'color', presets=SHAPE_COLORS),
-              self._finish_param(),
-              self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
-                           step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100),
-              self._material_param('Shininess', 'Shininess', 'number', **SHINE),
-              param('finishnote', FINISH_TEXTURE_NOTE, 'note', 'Shape', None, None)
+        ps += [self._material_gallery_param(),
+              self._material_param('DiffuseColor', 'Color', 'color', 'Material',
+                                   presets=SHAPE_COLORS),
+              param('materialnote', MATERIAL_TEXTURE_NOTE, 'note', 'Material', None, None)
               if self._textured() else None,
+              self._vparam('Transparency', 'Transparency', 'number', 'Shape', min=0, max=100,
+                           step=5, unit='%', decimals=0, cast='int', hardMin=0, hardMax=100,
+                           collapsed=True),
+              self._material_param('Shininess', 'Shininess', 'number', **SHINE),
+              self._reflection_param(),
               self._vparam('DisplayMode', 'Display mode', 'enum', 'Shape'),
               self._vparam('Lighting', 'Lighting', 'enum', 'Shape'),
               self._vparam('DrawStyle', 'Draw style', 'enum', 'Lines and points', collapsed=True),

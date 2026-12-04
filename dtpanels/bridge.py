@@ -153,7 +153,7 @@ def _public(p):
                action=p.get("action", ""), fx=p.get("fx", ""), components=list(p.get("components", [])),
                hasDefault="default" in p, default=p.get("default"),
                icon=p.get("icon", ""), isLink=bool(p.get("isLink", False)),
-               looks=list(p.get("looks", [])), colorParam=p.get("colorParam", ""))
+               browse=bool(p.get("browse", True)))
     labels = list(p.get("optionLabels", out["options"]))
     # an enumeration with more values than labels (a file from an older version)
     out["optionLabels"] = [labels[i] if i < len(labels) else str(o) for i, o in enumerate(out["options"])]
@@ -536,10 +536,11 @@ class _WidgetForm(QtWidgets.QWidget):
             h.setContentsMargins(0, 0, 0, 0)
             w.combo = QtWidgets.QComboBox()
             w.combo.activated.connect(lambda i: b.setValue(name, w.combo.itemData(i)))
-            browse = QtWidgets.QPushButton(p["browseLabel"])
-            browse.clicked.connect(lambda: b.trigger("browse:" + name))
             h.addWidget(w.combo, 1)
-            h.addWidget(browse)
+            if p["browse"]:
+                browse = QtWidgets.QPushButton(p["browseLabel"])
+                browse.clicked.connect(lambda: b.trigger("browse:" + name))
+                h.addWidget(browse)
         elif kind == "light":
             w = QtWidgets.QWidget()
             h = QtWidgets.QHBoxLayout(w)
