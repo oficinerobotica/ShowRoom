@@ -122,13 +122,14 @@ def mirrors_of(doc, view, casters=True, ao=True):
         mirrors = _mirrors[doc.Name] = _Mirrors()
     if ao:
         view_utils.set_children(mirrors.ao, view_utils.geometry_nodes(
-            view, doc, skip=('light',), skip_transparent=True))
+            view, doc, skip=('light',), skip_transparent=True, skip_scaled=True))
     elif mirrors.ao.getNumChildren():
         mirrors.ao.removeAllChildren()
     if casters:
-        # no annotations in the shadow maps: they are drawn in the middle of the frame
-        view_utils.set_children(mirrors.casters,
-                                view_utils.geometry_nodes(view, doc, skip_annotations=True))
+        # no annotations in the shadow maps: they are drawn in the middle of the
+        # frame; nothing sized for the view either (see geometry_nodes)
+        view_utils.set_children(mirrors.casters, view_utils.geometry_nodes(
+            view, doc, skip_annotations=True, skip_scaled=True))
     return mirrors
 
 

@@ -299,15 +299,17 @@ def transparent_switches():
     return switches
 
 
-def without(root, switches, annotations=False):
+def without(root, switches, annotations=False, scaled=False):
     """``root``, or a copy of the groups above the nodes ``switches`` ({address: node})
     with those nodes left out: the rest of the scene is shared, not copied.  Used to
     take a transparent part out of a pass without taking out the Part / assembly
-    holding it.  With ``annotations`` the SoAnnotation nodes are left out too.
-    Returns None when nothing is left.
+    holding it.  With ``annotations`` the SoAnnotation nodes are left out too, and
+    with ``scaled`` the nodes that size themselves for the view (see
+    ``geometry_nodes``).  Returns None when nothing is left.
 
-    Transparent parts are looked for only where the switches show them now, as
-    Coin draws them.  Annotations are looked for behind hidden switches too:
+    Transparent parts and scaled nodes are looked for only where the switches show
+    them now, as Coin draws them: an assembly hides thousands of scaled nodes (the
+    Origin of every part).  Annotations are looked for behind hidden switches too:
     a part shared as it is would show a hidden one as soon as its switch turns,
     before the next check, and an annotation in a shadow pass crashes Coin.
 
@@ -318,11 +320,11 @@ def without(root, switches, annotations=False):
     (``forget_copies``), when a group copied here changed its children or what it
     shows, or when a part shared as it is now holds something to leave out (a link
     that shows its object only once drawn, for one)."""
-    if not switches and not annotations:
+    if not switches and not annotations and not scaled:
         return root
-    key = (node_address(root), bool(annotations))
+    key = (node_address(root), bool(annotations), bool(scaled))
     stamp = (_generation, frozenset(switches))
-    targets = _targets(switches, annotations)
+    targets = _targets(switches, annotations, scaled)
     known = _seen.get(key)
     if known is not None and known.stamp == stamp and known.matches(root, targets):
         return known.result
@@ -348,7 +350,16 @@ def generation():
     return _generation
 
 
-def _targets(switches, annotations):
+def _shape_scale_type():
+    """FreeCAD's SoShapeScale (a node kit), or None where there is none."""
+    try:
+        kind = coin.SoType.fromName(coin.SbName('SoShapeScale'))
+        return None if kind.isBad() else kind
+    except Exception:
+        return None
+
+
+def _targets(switches, annotations, scaled):
     """What to look for, as (type, node, look inside node kits, look behind hidden
     switches too) for ``_chains``."""
     targets = [(None, node, False, False) for node in switches.values()]
@@ -357,6 +368,11 @@ def _targets(switches, annotations):
         # in FreeCAD's SoShapeScale): searched there too, and the whole kit is
         # left out, since a kit's parts cannot be copied like a group's children
         targets.append((coin.SoAnnotation.getClassTypeId(), None, True, True))
+    shape_scale = _shape_scale_type() if scaled else None
+    if shape_scale is not None:
+        # inside kits too: the axes and planes of an Origin are SoShapeScale kits
+        # inside FreeCAD's SoFCPlacementIndicatorKit
+        targets.append((shape_scale, None, True, False))
     return targets
 
 
@@ -467,17 +483,24 @@ class _Copy:
         return True
 
 
-_seen = {}          # (root address, annotations) -> _Copy
+_seen = {}          # (root address, annotations, scaled) -> _Copy
 _generation = 0     # bumped by forget_copies
 
 
 def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=False,
-                   skip_annotations=False):
+                   skip_annotations=False, skip_scaled=False):
     """The view provider roots under the selection root: what the model is made of.
 
     ``skip`` lists the kinds of helpers of this workbench to leave out;
     ``skip_transparent`` leaves out the objects shown see-through, and only them: a
     Part or an assembly holding one keeps its other parts (see ``without``).
+
+    ``skip_scaled`` leaves out FreeCAD's SoShapeScale kits, which keep a constant
+    size on screen (the axes and planes of an Origin, the markers of a joint).
+    Each time one is drawn it sets its scale for the view it is drawn in; drawn
+    again by a pass with another camera or viewport (shadow maps, the shadow
+    catcher, the occlusion's depth) it sets another one, and every change asks
+    the view for a new frame: the view redrew without end while still.
 
     ``skip_annotations`` leaves out the SoAnnotation nodes (the joint markers of an
     assembly, for one) for the passes drawn in the middle of the frame, like the
@@ -506,8 +529,8 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
             address = node_address(child)
             if helpers.get(address) in skip:
                 continue
-            if clear or skip_annotations:
-                child = without(child, clear, skip_annotations)
+            if clear or skip_annotations or skip_scaled:
+                child = without(child, clear, skip_annotations, skip_scaled)
                 if child is None:
                     continue
             nodes.append(child)
