@@ -207,10 +207,13 @@ void main() {
     float invR2 = 1.0 / (R * R);
 
     // the slices turn, and the steps start further out, from pixel to pixel
-    // in a pattern that repeats every 4x4 pixels: the blur averages it away
+    // in a pattern that repeats every 4x4 pixels: the blur averages it away.
+    // The 16 starts cover the whole of a step: with only the middle half of
+    // it, a wall seen across a face left copies of its outline on the face,
+    // one at each step (rings around a hub, which crawl as the view moves).
     vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
     float turn = mod((cell.x * 4.0 + cell.y) * 7.0, 16.0) / 16.0;
-    float jitter = 0.25 + 0.5 * mod((cell.y * 4.0 + cell.x) * 5.0 + 3.0, 16.0) / 16.0;
+    float jitter = (mod((cell.y * 4.0 + cell.x) * 5.0 + 3.0, 16.0) + 0.5) / 16.0;
 
     float seen = 0.0;
     float unoccluded = 0.0;
