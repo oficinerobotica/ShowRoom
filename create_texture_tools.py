@@ -8,12 +8,30 @@ from Utils.resource_utils import iconPath
 TOOLBAR = 'ShowRoom appearance'
 
 
+def _linked(obj):
+    """The object a link shows (the link itself for anything else).
+
+    A link has no colour of its own unless it overrides the material: changes made on
+    it did not show.  The panel works on the part the link shows, in its own file; a link
+    that overrides the material keeps its own look."""
+    if not (obj.isDerivedFrom('App::Link') or obj.isDerivedFrom('App::LinkElement')):
+        return obj
+    if getattr(getattr(obj, 'ViewObject', None), 'OverrideMaterial', False):
+        return obj
+    try:
+        linked = obj.getLinkedObject(True)
+    except Exception:
+        return obj
+    return linked if linked is not None else obj
+
+
 def _owners():
-    """The selected objects, a PartDesign feature standing for its Body."""
+    """The selected objects, a link standing for the part it shows and a PartDesign
+    feature for its Body."""
     from SceneFX import textures
     owners = []
     for obj in FreeCADGui.Selection.getSelection():
-        owner = textures.texture_owner(obj)
+        owner = textures.texture_owner(_linked(obj))
         if owner not in owners and getattr(owner, 'ViewObject', None) is not None:
             owners.append(owner)
     return owners
