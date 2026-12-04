@@ -280,10 +280,10 @@ def _see_through(obj):
 
 
 def transparent_switches():
-    """Addresses of the display-mode switches of the see-through objects, in every
-    document: a link shows the switch of the object it links to (often in another
-    file), so this finds a transparent part wherever it is drawn."""
-    switches = set()
+    """The display-mode switches of the see-through objects, in every document, as
+    {address: node}: a link shows the switch of the object it links to (often in
+    another file), so this finds a transparent part wherever it is drawn."""
+    switches = {}
     for doc in list(FreeCAD.listDocuments().values()):
         try:
             objects = doc.Objects
@@ -292,58 +292,48 @@ def transparent_switches():
         for obj in objects:
             if _see_through(obj):
                 try:
-                    switches.add(node_address(obj.ViewObject.SwitchNode))
+                    node = obj.ViewObject.SwitchNode
+                    switches[node_address(node)] = node
                 except Exception:
                     pass
     return switches
 
 
-def _groups_above(root, wrapper):
-    """Addresses of the groups on every path from ``root`` down to ``wrapper``.
-
-    Read while the search action is still alive: the paths belong to it, and
-    once it is gone they are empty (pivy does not keep them)."""
-    search = coin.SoSearchAction()
-    search.setNode(wrapper)
-    search.setInterest(coin.SoSearchAction.ALL)
-    search.setSearchingAll(True)
-    search.apply(root)
-    paths = search.getPaths()
-    groups = set()
-    for i in range(paths.getLength()):
-        path = paths[i]
-        for j in range(path.getLength() - 1):
-            groups.add(node_address(path.getNode(j)))
-    return groups
-
-
 def without(root, switches, annotations=False):
-    """``root``, or a copy of the groups above the nodes ``switches`` (addresses) with
-    those nodes left out: the rest of the scene is shared, not copied.  Used to take a
-    transparent part out of a pass without taking out the Part / assembly holding it.
-    With ``annotations`` the SoAnnotation nodes are left out too (see
-    ``geometry_nodes``).  Returns None when nothing is left.
+    """``root``, or a copy of the groups above the nodes ``switches`` ({address: node})
+    with those nodes left out: the rest of the scene is shared, not copied.  Used to
+    take a transparent part out of a pass without taking out the Part / assembly
+    holding it.  With ``annotations`` the SoAnnotation nodes are left out too.
+    Returns None when nothing is left.
 
-    Polled several times a second (view_rig._watch): the search of the whole tree runs
-    again only when the document changed (``forget_copies``) or a group on the way to a
-    transparent part changed its children; hovering a face changes neither."""
+    Transparent parts are looked for only where the switches show them now, as
+    Coin draws them.  Annotations are looked for behind hidden switches too:
+    a part shared as it is would show a hidden one as soon as its switch turns,
+    before the next check, and an annotation in a shadow pass crashes Coin.
+
+    Polled several times a second (view_rig._watch), so the answer is kept and
+    checked again cheaply: Coin gives a node a new id whenever anything below it
+    changes, and only the parts with a new id are looked at again (hovering a face
+    changes a few).  The whole tree is searched again when the document changed
+    (``forget_copies``), when a group copied here changed its children or what it
+    shows, or when a part shared as it is now holds something to leave out (a link
+    that shows its object only once drawn, for one)."""
     if not switches and not annotations:
         return root
-    address = node_address(root)
-    key = (address, bool(annotations))
+    key = (node_address(root), bool(annotations))
     stamp = (_generation, frozenset(switches))
+    targets = _targets(switches, annotations)
     known = _seen.get(key)
-    if known is not None and known[0] == stamp and known[2] == _describe(root, known[1]):
-        return known[3]
-    found, above = _search(root, switches, annotations)
-    if not found:
-        result = root
-    elif address in found:
-        result = None
-    else:
-        result = _copy(root, found, above)
-    _seen[key] = (stamp, above, _describe(root, above), result)
-    return result
+    if known is not None and known.stamp == stamp and known.matches(root, targets):
+        return known.result
+    copy = _Copy(stamp)
+    for target in targets:
+        copy.found |= _chains(root, *target)
+    for chain in copy.found:
+        copy.above.update(chain[:i] for i in range(len(chain)))
+    copy.result = copy.build(root, ())
+    _seen[key] = copy
+    return copy.result
 
 
 def forget_copies():
@@ -358,93 +348,126 @@ def generation():
     return _generation
 
 
-def _search(root, switches, annotations=False):
-    """The switches of ``switches`` (and the annotations, if asked) under ``root``
-    and the groups above them."""
-    found = {}                          # address -> wrapper
-    kinds = []
-    if switches:
-        kinds.append((coin.SoSwitch, lambda node: node_address(node) in switches))
+def _targets(switches, annotations):
+    """What to look for, as (type, node, look inside node kits, look behind hidden
+    switches too) for ``_chains``."""
+    targets = [(None, node, False, False) for node in switches.values()]
     if annotations:
-        kinds.append((coin.SoAnnotation, lambda node: True))
-    for kind, wanted in kinds:
-        # annotations can sit inside a node kit (the lock of a grounded joint is in
-        # FreeCAD's SoShapeScale): searched there too, and the whole kit is left out,
-        # since a kit's parts cannot be copied like the children of a group
-        into_kits = kind is coin.SoAnnotation
-        searching_kits = coin.SoBaseKit.isSearchingChildren()
-        search = coin.SoSearchAction()
-        search.setType(kind.getClassTypeId())
-        search.setInterest(coin.SoSearchAction.ALL)
-        search.setSearchingAll(True)
-        if into_kits:
-            coin.SoBaseKit.setSearchingChildren(True)
-        try:
-            search.apply(root)
-        finally:
-            coin.SoBaseKit.setSearchingChildren(searching_kits)
-        paths = search.getPaths()
-        for i in range(paths.getLength()):
-            path = paths[i]
-            tail = path.getTail()
-            if not wanted(tail):
-                continue
-            if into_kits:
-                for j in range(path.getLength()):
-                    if path.getNode(j).isOfType(coin.SoBaseKit.getClassTypeId()):
-                        tail = path.getNode(j)
-                        break
-            found[node_address(tail)] = tail
-    above = set()
-    for wrapper in found.values():
-        above |= _groups_above(root, wrapper)
-    return found, above
+        # annotations can sit inside a node kit (the lock of a grounded joint is
+        # in FreeCAD's SoShapeScale): searched there too, and the whole kit is
+        # left out, since a kit's parts cannot be copied like a group's children
+        targets.append((coin.SoAnnotation.getClassTypeId(), None, True, True))
+    return targets
 
 
-def _describe(root, above):
-    """What the groups in ``above`` hold and show now: cheap, it walks only them."""
-    key = []
+def _search(root, kind, node, into_kits, hidden, every=True):
+    """Coin's search for ``node`` or the nodes of type ``kind`` under ``root`` (with
+    ``hidden``, also behind the switches that hide them; ``every`` place, or the
+    first).  Returns the action: the paths found belong to it."""
+    search = coin.SoSearchAction()
+    if node is not None:
+        search.setNode(node)
+    else:
+        search.setType(kind)
+    search.setInterest(coin.SoSearchAction.ALL if every else coin.SoSearchAction.FIRST)
+    search.setSearchingAll(hidden)
+    searching_kits = coin.SoBaseKit.isSearchingChildren()
+    coin.SoBaseKit.setSearchingChildren(into_kits)
+    try:
+        search.apply(root)
+    finally:
+        coin.SoBaseKit.setSearchingChildren(searching_kits)
+    return search
 
-    def walk(node):
-        if node_address(node) not in above:
-            return
+
+def _chains(root, kind, node, into_kits, hidden):
+    """Where the nodes looked for are under ``root``, each place as the chain of
+    child indices leading there.  A path into a node kit ends at the outermost kit
+    (Coin hides the parts of a kit in a path).  Indices, not nodes: asking pivy for
+    a node costs about 70 us, for an index well under 1 us, and a large assembly
+    has thousands of places, each some 25 levels deep."""
+    search = _search(root, kind, node, into_kits, hidden)
+    paths = search.getPaths()
+    chains = set()
+    for i in range(paths.getLength()):
+        path = paths[i]
+        chains.add(tuple(path.getIndex(j) for j in range(1, path.getLength())))
+    return chains
+
+
+def _holds(node, targets):
+    """Something of ``targets`` is under ``node``."""
+    for kind, wanted, into_kits, hidden in targets:
+        if _search(node, kind, wanted, into_kits, hidden, False).getPath() is not None:
+            return True
+    return False
+
+
+def _shown(node, count):
+    """Indices of the children of ``node`` Coin draws now."""
+    if not node.isOfType(coin.SoSwitch.getClassTypeId()):
+        return range(count)
+    which = node.whichChild.getValue()
+    if which == coin.SO_SWITCH_ALL:
+        return range(count)
+    return [which] if 0 <= which < count else []
+
+
+class _Copy:
+    """A copy made by ``without`` and what is needed to check it against the scene."""
+
+    def __init__(self, stamp):
+        self.stamp = stamp
+        self.found = set()      # chains of the nodes left out
+        self.above = set()      # chains of the groups on the way to them: copied
+        self.ids = {}           # chain -> node id when last seen (groups above, shared parts)
+        self.listing = {}       # chain of a group above -> (whichChild, child addresses)
+        self.result = None
+
+    def _list(self, node):
         children = [node.getChild(i) for i in range(node.getNumChildren())]
         which = node.whichChild.getValue() \
             if node.isOfType(coin.SoSwitch.getClassTypeId()) else None
-        key.append((node_address(node), which, tuple(node_address(c) for c in children)))
-        for child in children:
-            walk(child)
-    walk(root)
-    return tuple(key)
+        return children, (which, tuple(node_address(child) for child in children))
 
-
-def _copy(node, found, above):
-    address = node_address(node)
-    if address in found:
-        return None
-    if address not in above:
-        return node                     # shared as it is
-    if node.isOfType(coin.SoSwitch.getClassTypeId()):
-        group = coin.SoGroup()          # keep what the switch shows now
-        which = node.whichChild.getValue()
-        if which == coin.SO_SWITCH_ALL:
-            children = range(node.getNumChildren())
-        elif 0 <= which < node.getNumChildren():
-            children = [which]
-        else:
-            children = []
-    else:
+    def build(self, node, chain):
+        if chain in self.found:
+            return None
+        self.ids[chain] = node.getNodeId()
+        if chain not in self.above:
+            return node                     # shared as it is
+        children, self.listing[chain] = self._list(node)
+        # a switch becomes a group holding what it shows now
         group = coin.SoSeparator() if node.isOfType(coin.SoSeparator.getClassTypeId()) \
             else coin.SoGroup()
-        children = range(node.getNumChildren())
-    for i in children:
-        child = _copy(node.getChild(i), found, above)
-        if child is not None:
-            group.addChild(child)
-    return group
+        for i in _shown(node, len(children)):
+            child = self.build(children[i], chain + (i,))
+            if child is not None:
+                group.addChild(child)
+        return group
+
+    def matches(self, node, targets, chain=()):
+        """The copy still matches the scene under ``node``."""
+        if chain in self.found:
+            return True
+        node_id = node.getNodeId()
+        if self.ids.get(chain) == node_id:
+            return True                     # nothing below changed
+        if chain not in self.above:
+            if _holds(node, targets):
+                return False
+        else:
+            children, listing = self._list(node)
+            if listing != self.listing.get(chain):
+                return False
+            for i in _shown(node, len(children)):
+                if not self.matches(children[i], targets, chain + (i,)):
+                    return False
+        self.ids[chain] = node_id
+        return True
 
 
-_seen = {}          # (root address, annotations) -> (stamp, groups above, their description, result)
+_seen = {}          # (root address, annotations) -> _Copy
 _generation = 0     # bumped by forget_copies
 
 
@@ -468,7 +491,7 @@ def geometry_nodes(view, doc=None, skip=('light', 'grid'), skip_transparent=Fals
     if parts.selection is None:
         return []
     helpers = helper_roots(doc)
-    clear = transparent_switches() if skip_transparent else set()
+    clear = transparent_switches() if skip_transparent else {}
     nodes = []
 
     def collect(group):
