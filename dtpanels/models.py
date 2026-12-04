@@ -665,9 +665,22 @@ def _material_fields(material, base):
                 Shininess=material['shininess'], Transparency=material['transparency'] / 100.0)
 
 
+def _default_fields(color):
+    """The material FreeCAD gives a new shape (its "Default" appearance), in ``color``
+    (the colour is the user's preference, the rest is fixed: FreeCAD 1.0 to 26.3)."""
+    fields = dict(AmbientColor=(0.333, 0.333, 0.333), SpecularColor=(0.533, 0.533, 0.533),
+                  Shininess=0.9, Transparency=0.0)
+    fields['DiffuseColor'] = tuple(color)[:3]
+    return fields
+
+
 def _apply_material(m, material, base=None):
     """``material`` on the FreeCAD material ``m``, in its usual colour or in ``base``."""
-    fields = _material_fields(material, base if base is not None else material['color'])
+    _set_fields(m, _material_fields(material, base if base is not None
+                                    else material['color']))
+
+
+def _set_fields(m, fields):
     for name, value in fields.items():
         if name.endswith('Color'):
             alpha = tuple(getattr(m, name))[3:4] or (1.0,)
@@ -743,6 +756,10 @@ class AppearanceModel(Model):
     def __init__(self, owners):
         super().__init__(owners[0].Document)
         self.owners = owners
+        import FreeCADGui
+        # the selected objects themselves: a link in an assembly stands for its part
+        # (create_texture_tools._linked), but it is the link that FreeCAD highlights
+        selected = list(FreeCADGui.Selection.getSelection())
         # view properties are not always undone with the transaction: keep them for Cancel
         self.saved = [(o, {n: _copy(getattr(o.ViewObject, n)) for n in VIEW_PROPERTIES
                            if n in o.ViewObject.PropertiesList}) for o in owners]
@@ -755,7 +772,6 @@ class AppearanceModel(Model):
         self._read_selection()
         self.mode = 'faces' if self.faces else 'object'
         self._observer = _FacePicker(self)
-        import FreeCADGui
         FreeCADGui.Selection.addObserver(self._observer)
         if self.mode == 'faces':
             self._take_selection()
@@ -763,10 +779,14 @@ class AppearanceModel(Model):
         # a selected body is drawn as a bounding box: its colours and images stay visible
         self.selection_styles = []
         from SceneFX import textures
+        views = [getattr(o, 'ViewObject', None) for o in selected]
         for o in owners:
-            for v in (o.ViewObject, getattr(textures._source(o), 'ViewObject', None)):
+            views += [o.ViewObject, getattr(textures._source(o), 'ViewObject', None)]
+        for v in views:
+            if v is not None and all(v is not w for w, _ in self.selection_styles):
                 try:
-                    if v is not None and str(v.SelectionStyle) != 'BoundBox':
+                    if 'SelectionStyle' in v.PropertiesList and \
+                            str(v.SelectionStyle) != 'BoundBox':
                         self.selection_styles.append((v, str(v.SelectionStyle)))
                         v.SelectionStyle = 'BoundBox'
                 except Exception:
@@ -1432,10 +1452,31 @@ class AppearanceModel(Model):
                         'DrawStyle': 'Solid', 'LineColor': line_hex, 'PointColor': line_hex,
                         'LineWidth': view.GetInt('DefaultShapeLineWidth', 2),
                         'PointSize': view.GetInt('DefaultShapePointSize', 2), 'Texture': ''}
+            self._default_material(color)
             for p in self.params():
                 if p['name'] in defaults and 'set' in p:
                     p['set'](defaults[p['name']])
         return None
+
+    def _default_material(self, color):
+        """FreeCAD's own material for new shapes, and no reflection."""
+        from SceneFX import reflections
+        fields = _default_fields(rgb(color))
+        if self.mode == 'faces':
+            for vo, count, index in self._face_materials():
+                materials = _per_face(vo.ShapeAppearance, count)
+                for i in index:
+                    _set_fields(materials[i], fields)
+                vo.ShapeAppearance = materials
+                _redraw_faces(vo)
+            return
+        for vo in self._view('ShapeAppearance'):
+            materials = list(vo.ShapeAppearance)
+            for m in materials:
+                _set_fields(m, fields)
+            vo.ShapeAppearance = materials
+        for owner in self.owners:
+            reflections.set_strength(owner, 0)
 
     def browse(self, name):
         import FreeCADGui
@@ -1463,6 +1504,12 @@ class AppearanceModel(Model):
                 v.SelectionStyle = style
             except Exception:
                 pass
+        try:
+            from SceneFX import reflections     # Cancel brings the old Reflection back
+            for doc in {o.Document.Name: o.Document for o in self.owners}.values():
+                reflections.schedule(doc)
+        except Exception:
+            pass
         if self.mode == 'faces':
             self._select_in_freecad()                   # the faces are FreeCAD's again
         if accepted:

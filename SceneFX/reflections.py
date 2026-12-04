@@ -10,7 +10,7 @@ it a polished metal is only a dark grey with a few bright spots.
 How it is drawn
 ---------------
 Like a texture (see ``textures``), a copy of the object's faces is drawn
-over them, built from the very same triangles, so it has their depth.  The
+over them, built from the very same triangles, a hair in front.  The
 copy samples a cube map with a small shader of our own: the reflected view
 direction picks the colour, tinted by the highlight colour of the material
 (brass reflects yellow), and blends it over the faces: ``Reflection`` of it
@@ -98,7 +98,9 @@ def set_strength(obj: Any, percent: float) -> None:
         obj.addProperty('App::PropertyPercent', PROPERTY, 'Appearance',
                         'How much the studio shows in the surface '
                         '(ShowRoom reflections)')
-    if obj.getPropertyByName(PROPERTY) != percent:
+    if not percent:
+        obj.removeProperty(PROPERTY)
+    elif obj.getPropertyByName(PROPERTY) != percent:
         setattr(obj, PROPERTY, percent)
     schedule(obj.Document)
 
@@ -240,6 +242,23 @@ def _set(field: Any, value: float) -> None:
         field.setValue(value)
 
 
+def _set_offset(offset: Any, flat_lines: bool) -> None:
+    """A little in front of the faces it covers, behind their edges.
+
+    The same depth as the faces is not enough: the faces are drawn by other
+    shaders (FreeCAD's, the shadows'), whose depths differ from ours by a
+    rounding, and the copy then went behind them in streaks along the
+    triangles.  "Flat Lines" pushes the faces back (factor 1, units 1) to let
+    the edges through: the copy sits between the two."""
+    factor, units = (0.5, -0.5) if flat_lines else (-1.0, -2.0)
+    if not offset.on.getValue():
+        offset.on = True
+    if abs(offset.factor.getValue() - factor) > 1e-9:
+        offset.factor = factor
+    if abs(offset.units.getValue() - units) > 1e-9:
+        offset.units = units
+
+
 def _update(source: Any, owner: Any) -> None:
     """Make the reflecting copy on ``source``'s view provider show
     ``owner``'s reflection."""
@@ -280,11 +299,7 @@ def _update(source: Any, owner: Any) -> None:
 
     _watch_mode(source, vobj)
     mode = str(getattr(vobj, 'DisplayMode', 'Flat Lines'))
-    offset = _part(root, 'Offset')
-    # "Flat Lines" pushes its faces back to let the edges through: so does
-    # the copy, to keep exactly their depth
-    if bool(offset.on.getValue()) != (mode == 'Flat Lines'):
-        offset.on = (mode == 'Flat Lines')
+    _set_offset(_part(root, 'Offset'), mode == 'Flat Lines')
     show = bool(vobj.Visibility) and mode in SHADED_MODES and strength > 0.0
     switch = _part(root, 'Switch')
     wanted = coin.SO_SWITCH_ALL if show else coin.SO_SWITCH_NONE
