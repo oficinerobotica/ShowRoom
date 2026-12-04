@@ -19,7 +19,11 @@ other CAD programs).
   full one when the view stops (as in obelisk79's realtime AO pull request);
   the shadows pause as with "Pause all effects".
 * Dragging the parts of an assembly redraws every frame just like orbiting:
-  the effects pause the same way while the parts move (``parts_moving``).
+  the effects pause the same way while the parts move (``parts_moving``), and
+  for as long as the mouse button stays down, so that holding a part still for
+  a moment does not bring them back in the middle of the drag.  The shadow
+  catcher keeps its last stain meanwhile instead of drawing the model again at
+  every step, and catches up when the parts stop.
 """
 from pivy import coin
 
@@ -46,6 +50,7 @@ class _ViewState:
         self.paused = False
         self.ao_switch = None
         self.shadow_group = None
+        self.catcher = None         # the scene texture of the shadow catcher
         self.camera_address = 0
         self.pose = None
         self.sensor = coin.SoNodeSensor(self._camera_changed, None)
@@ -127,15 +132,26 @@ class _ViewState:
                 field = coin.cast(field, 'SoSFBool')
                 if bool(field.getValue()) != shadows_on:
                     field.setValue(shadows_on)
+        if self.catcher is not None:
+            # the texture is drawn again whenever its scene notifies a change:
+            # while parts move it keeps its last stain, and is drawn once when
+            # they stop
+            frozen = _moving and self.mode != MODE_FULL and _hold == 0
+            field = self.catcher.scene
+            if bool(field.isNotifyEnabled()) == frozen:
+                field.enableNotify(not frozen)
+                if not frozen:
+                    field.touch()
 
-    def set_nodes(self, ao_switch, shadow_group):
+    def set_nodes(self, ao_switch, shadow_group, catcher=None):
         """Remember the effect nodes, keeping them alive for as long as we do.
 
         A Python wrapper is not always a reference to its Coin node (see
         view_utils.new_node): without the explicit ref a node taken out of the
         scene graph would be freed under our feet.
         """
-        for name, node in (('ao_switch', ao_switch), ('shadow_group', shadow_group)):
+        for name, node in (('ao_switch', ao_switch), ('shadow_group', shadow_group),
+                           ('catcher', catcher)):
             old = getattr(self, name)
             if view_utils.same_node(old, node):
                 continue
@@ -143,6 +159,8 @@ class _ViewState:
                 node.ref()
             setattr(self, name, node)
             if old is not None:
+                if name == 'catcher' and not old.scene.isNotifyEnabled():
+                    old.scene.enableNotify(True)    # a catcher replaced while frozen
                 old.unref()
 
     def release(self):
@@ -151,20 +169,20 @@ class _ViewState:
         self.sensor.detach()
         self.camera_address = 0
         self.paused = False
-        self.set_nodes(None, None)
+        self.set_nodes(None, None, None)
 
 
-def update(view, mode, delay, ao_switch, shadow_group, parent):
+def update(view, mode, delay, ao_switch, shadow_group, parent, catcher=None):
     """Tell the navigation watcher what a view contains now (called at every sync)."""
     key = view_utils.node_address(view.getSceneGraph())
     state = _states.get(key)
     if state is None:
-        if ao_switch is None and shadow_group is None:
+        if ao_switch is None and shadow_group is None and catcher is None:
             return
         state = _states[key] = _ViewState(parent)
     state.mode = mode if mode in MODES else DEFAULT_MODE
     state.delay = delay
-    state.set_nodes(ao_switch, shadow_group)
+    state.set_nodes(ao_switch, shadow_group, catcher)
     state.watch(view.getCameraNode())
     if state.mode == MODE_FULL:
         state.paused = False
@@ -202,7 +220,7 @@ _move_timer = None
 
 def parts_moving():
     """Parts of an assembly being edited moved: shadows off until they stop for a
-    moment.  Coin's shadow pass crashes while the Assembly workbench drags a part
+    moment with the mouse button up.  Coin's shadow pass crashes while the Assembly workbench drags a part
     (FreeCAD 1.1); only the ``isActive`` flag changes, so they come back at once.
     The ambient occlusion pauses too, as the "while navigating" setting says."""
     global _moving, _move_timer
@@ -221,6 +239,9 @@ def parts_moving():
 
 def _parts_stopped():
     global _moving
+    if _button_down():
+        _move_timer.start(DEFAULT_DELAY_MS)     # still dragging, held still
+        return
     _moving = False
     for state in _states.values():
         state.apply()
@@ -229,6 +250,15 @@ def _parts_stopped():
             callback()
         except Exception:
             pass
+
+
+def _button_down():
+    """A mouse button is held down: the drag goes on, the part is only held still."""
+    try:
+        from PySide import QtCore, QtWidgets
+        return QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton
+    except Exception:
+        return False
 
 
 _on_parts_stopped = []      # called once the parts stop (view_rig: sync the effects)

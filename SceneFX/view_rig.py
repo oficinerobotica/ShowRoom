@@ -379,13 +379,16 @@ def _sync_navigation(view, settings):
     parts = view_utils.SceneParts(view)
     wrapper = _shadow_wrapper(parts)
     outer = _outer_parent(parts, wrapper)
-    ao_switch = None
+    ao_switch = catcher = None
     if outer is not None:
         ao_root = view_utils.find_child(outer, ambient_occlusion.ROOT_NAME)
         if ao_root is not None:
             ao_switch = view_utils.find_child(ao_root, ambient_occlusion.SWITCH_NAME)
+        catcher_root = view_utils.find_child(outer, shadow_catcher.ROOT_NAME)
+        if catcher_root is not None:
+            catcher = view_utils.find_child(catcher_root, shadow_catcher.ROOT_NAME + 'Texture')
     navigation.update(view, settings.navigation_mode, settings.navigation_delay,
-                      ao_switch, wrapper, _bridge)
+                      ao_switch, wrapper, _bridge, catcher)
 
 
 # ----------------------------------------------------------------------- sync
