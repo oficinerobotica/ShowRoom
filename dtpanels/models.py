@@ -1724,6 +1724,8 @@ class SettingsModel(Model):
               tip='Autohide: slides away, comes back when the mouse touches the screen edge '
                   'on its side, when something is selected (if "Open it when something is '
                   'selected" is on) or when a task opens'),
+            P('FeatureTimeline', 'Feature timeline of the Part Design Body', 'bool', 'Panels',
+              tip='Along the bottom of the 3D view; same as the Feature timeline button'),
             P('SectionStyle', 'Section style', 'enum', 'Panels', options=['Flat', 'Inset', 'Outset', 'Outline'],
               tip='How the sections of the ShowRoom panels look; panels opened afterwards use it'),
             P('QmlProperties', "ShowRoom's own Data / View editor (switches, sliders)", 'bool',
@@ -1832,6 +1834,11 @@ class SettingsModel(Model):
             floating.apply_prefs()
         except Exception as error:
             App.Console.PrintWarning("ShowRoom: floating panel: %s\n" % error)
+        try:
+            from dtpanels import timeline
+            timeline.apply_prefs()
+        except Exception as error:
+            App.Console.PrintWarning("ShowRoom: feature timeline: %s\n" % error)
         try:
             from SpaceNav import orbit_selection, sketch_lock, spacenav_commands
             orbit_selection.apply_prefs()

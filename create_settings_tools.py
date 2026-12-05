@@ -41,6 +41,31 @@ class FloatingPanelCommand:
         return True
 
 
+class FeatureTimelineCommand:
+    toolbarName = TOOLBAR
+    commandName = 'ShowRoom_FeatureTimeline'
+
+    def GetResources(self):
+        from Utils import prefs
+        return {'MenuText': "Feature timeline",
+                'ToolTip': "The features of the Part Design Body in order, along the bottom "
+                           "of the 3D view. Drag the marker to roll the model back; right "
+                           "click a feature to edit or suppress it",
+                'Pixmap': iconPath('FeatureTimeline.svg'),
+                'Checkable': prefs.get('FeatureTimeline')}
+
+    def Activated(self, *args):
+        from dtpanels import timeline
+        timeline.toggle()
+
+    def IsActive(self):
+        from Utils import prefs
+        from create_fx_tools import _show_state
+        _show_state(self.commandName, prefs.get('FeatureTimeline'))
+        return True
+
+
 import showroom_toolbars     # noqa: E402
 showroom_toolbars.toolbarManager.registerCommand(SettingsCommand())
 showroom_toolbars.toolbarManager.registerCommand(FloatingPanelCommand())
+showroom_toolbars.toolbarManager.registerCommand(FeatureTimelineCommand())

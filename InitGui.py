@@ -116,6 +116,7 @@ def _startServices():
                           ("dtpanels.overlay", "in-view light panel"),
                           ("SceneFX.autoscene", "automatic scene"),
                           ("dtpanels.floating", "floating properties panel"),
+                          ("dtpanels.timeline", "feature timeline"),
                           ("SpaceNav.orbit_selection", "SpaceMouse rotate around selection"),
                           ("SpaceNav.sketch_lock", "SpaceMouse lock in sketches")):
         try:
