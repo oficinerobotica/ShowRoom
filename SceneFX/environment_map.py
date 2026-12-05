@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 
 FACES = ('+x', '-x', '+y', '-y', '+z', '-z')
-SIZE = 128                       # pixels on a side of each face
+SIZE = 256                       # pixels on a side of each face
 
 _CEILING = (0.55, 0.35)          # brightness at the horizon, more at the top
 _FLOOR = (0.10, 0.10)            # brightness at the horizon, more below

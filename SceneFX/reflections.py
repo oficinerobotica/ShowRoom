@@ -176,6 +176,9 @@ def _build() -> Any:
     material = coin.SoMaterial()
     material.transparency = 0.5
     body.addChild(material)
+    smooth = coin.SoComplexity()        # the room filtered, not in squares
+    smooth.textureQuality = 0.5
+    body.addChild(smooth)
     body.addChild(_named(coin.SoGroup(), 'Studio'))     # the shared cube map
     vertex = coin.SoVertexShader()
     vertex.sourceType = coin.SoShaderObject.GLSL_PROGRAM
@@ -222,9 +225,36 @@ def _parameters(root: Any) -> tuple:
     return tuple(fragment.parameter[i] for i in (1, 2, 3))
 
 
-def _set_geometry(root: Any, nodes: tuple) -> None:
+def _smooth_triangles(coords: Any, faces: Any) -> tuple:
+    """(points, normals, count): the triangles of the face set, each corner
+    with the normal of the surface there.
+
+    The normals FreeCAD draws with often do not match its points one to one,
+    and a flat normal per triangle made a curved mirror a row of flat
+    stripes.  The normal of a corner is the mean of the triangles around
+    it, weighted by their area: FreeCAD gives every face its own points, so
+    the edges between faces stay sharp."""
+    import numpy as np
     from SceneFX import textures
-    points, normals, _uv, count = textures._triangles(*nodes)
+    corners = textures._corners(faces)[:textures.MAX_TRIANGLES]
+    if not corners:
+        return [], [], 0
+    points = np.array([p.getValue() for p in coords.point.getValues(0)],
+                      dtype=float)
+    index = np.array(corners, dtype=np.int64)
+    a, b, c = (points[index[:, i]] for i in range(3))
+    area = np.cross(b - a, c - a)           # length = twice the area
+    normals = np.zeros_like(points)
+    for i in range(3):
+        np.add.at(normals, index[:, i], area)
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = normals / np.where(length > 1e-12, length, 1.0)
+    flat = index.reshape(-1)
+    return (points[flat].tolist(), normals[flat].tolist(), len(corners))
+
+
+def _set_geometry(root: Any, nodes: tuple) -> None:
+    points, normals, count = _smooth_triangles(nodes[0], nodes[2])
     for suffix, field, values in (('Points', 'point', points),
                                   ('Normals', 'vector', normals)):
         target = getattr(_part(root, suffix), field)
