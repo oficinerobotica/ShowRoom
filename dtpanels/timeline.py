@@ -11,7 +11,9 @@ as Part Design's "Set tip").  Features after the Tip are drawn faded,
 suppressed ones crossed out, failed ones underlined in red.
 
 The bar follows the active Body, or the Body of the selection, and keeps
-the last one while nothing points elsewhere.  It is refreshed by a light
+the last one while nothing points elsewhere.  The Body is collapsed in
+the tree when the bar takes it up, when it is selected and when a
+feature is picked in the bar: the bar is its history.  It is refreshed by a light
 timer that compares a small signature of the Body: no document observer,
 since a GUI document observer crashed FreeCAD when files were opened (see
 ``SceneFX/textures.py``).  Preference ``FeatureTimeline`` (off by
@@ -23,8 +25,9 @@ import os
 from typing import Any
 
 POLL_MS = 400       #: how often the Body is compared with what is drawn
+TREE_SYNC_MS = 250  #: the tree opens to show a selection a moment later
 MARGIN = 14         #: px between the bar and the edges of the 3D view
-HEIGHT = 78         #: px of the bar at font scale 1
+HEIGHT = 44         #: px of the bar at font scale 1
 TIP_TYPE = 'PartDesign::Feature'
 SKETCH_TYPES = ('Sketcher::SketchObject',)
 DATUM_PREFIX = 'PartDesign::'
@@ -114,6 +117,7 @@ class TimelineBridge(QtCore.QObject):
         self._items: list[dict] = []
         self._title = ''
         self._tip = -1
+        self.wanted_width = 0
 
     def show_body(self, body: Any, selected: set[str]) -> None:
         """Rebuild the list of items for ``body``."""
@@ -149,6 +153,11 @@ class TimelineBridge(QtCore.QObject):
         self.manager.later(lambda: self.manager.menu(index))
 
     @QtCore.Slot(int)
+    def setWantedWidth(self, width: int) -> None:  # noqa: D102,N802
+        self.wanted_width = int(width)
+        self.manager.later(self.manager.place)
+
+    @QtCore.Slot(int)
     def rollTo(self, slot: int) -> None:  # noqa: D102,N802
         self.manager.later(lambda: self.manager.roll_to(slot))
 
@@ -167,6 +176,8 @@ class _Manager:
         self.bridge: TimelineBridge | None = None
         self.body: Any = None
         self.shown: tuple | None = None
+        self.collapsed: tuple | None = None    # the Body last collapsed
+        self.was_selected = False
         self.timer = QtCore.QTimer()
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self._watch)
@@ -181,7 +192,7 @@ class _Manager:
         self._drop()
         self.body = None
 
-    def later(self, job: Any) -> None:
+    def later(self, job: Any, delay_ms: int = 0) -> None:
         """Run ``job`` on a later event-loop turn, never inside QML."""
         if self.quick is None:
             return
@@ -189,7 +200,7 @@ class _Manager:
         timer.setSingleShot(True)
         timer.timeout.connect(job)
         timer.timeout.connect(timer.deleteLater)
-        timer.start(0)
+        timer.start(delay_ms)
 
     def _wanted_body(self) -> Any:
         import FreeCAD as App
@@ -241,11 +252,17 @@ class _Manager:
             if not self._make(host):
                 return
         selected = {o.Name for o in Gui.Selection.getSelection()}
+        key = (body.Document.Name, body.Name)
+        body_selected = body.Name in selected
+        if key != self.collapsed or (body_selected and not self.was_selected):
+            self.collapsed = key
+            collapse(body)
+        self.was_selected = body_selected
         shown = signature(body, selected)
         if shown != self.shown:
             self.shown = shown
             self.bridge.show_body(body, selected)
-        self._place()
+        self.place()
 
     @staticmethod
     def _view_widget() -> Any:
@@ -293,7 +310,10 @@ class _Manager:
             except RuntimeError:    # its 3D view was closed with it
                 pass
 
-    def _place(self) -> None:
+    def place(self) -> None:
+        """Centre the bar at the bottom of the view, as wide as it needs."""
+        if self.quick is None or self.bridge is None:
+            return
         host, theme = self.host, self.bridge.theme
         height = int(HEIGHT * theme.get('s', 1.0))
         left, right = MARGIN, host.width() - MARGIN
@@ -308,7 +328,9 @@ class _Manager:
                 right = min(right, panel.left() - MARGIN)
             else:
                 left = max(left, panel.right() + MARGIN)
-        geometry = QtCore.QRect(left, top, max(right - left, height), height)
+        width = max(min(right - left, self.bridge.wanted_width), height)
+        left += (right - left - width) // 2
+        geometry = QtCore.QRect(left, top, width, height)
         if self.quick.geometry() != geometry:
             self.quick.setGeometry(geometry)
 
@@ -334,12 +356,19 @@ class _Manager:
             return
         Gui.Selection.clearSelection()
         Gui.Selection.addSelection(obj)
+        self.later(lambda: collapse(self.body), TREE_SYNC_MS)
         self._watch()
 
     def edit(self, index: int) -> None:
-        from dtpanels.bridge import edit
+        """What a double click on the feature in the tree does."""
         obj = self._feature(index)
-        if obj is not None:
+        if obj is None or self._busy():
+            return
+        view = obj.ViewObject
+        if hasattr(view, 'doubleClicked'):
+            view.doubleClicked()
+        else:
+            from dtpanels.bridge import edit
             edit(obj)
 
     def roll_to(self, slot: int) -> None:
@@ -397,6 +426,16 @@ class _Manager:
         menu.deleteLater()
         if job is not None:
             self.later(job)
+
+
+def collapse(body: Any) -> None:
+    """Fold ``body`` in FreeCAD's tree."""
+    import FreeCADGui as Gui
+    if body is None:
+        return
+    gdoc = Gui.getDocument(body.Document.Name)
+    if hasattr(gdoc, 'toggleTreeItem'):
+        gdoc.toggleTreeItem(body, 1)
 
 
 _manager: _Manager | None = None

@@ -9,8 +9,18 @@ Item {
     id: root
     property var th: timeline.theme
     property real s: th.s
-    property int tile: Math.round(34 * s)
-    property int gap: Math.round(6 * s)
+    property int tile: Math.round(26 * s)
+    property int gap: Math.round(4 * s)
+    property int pad: Math.round(7 * s)
+    property int captionWidth: Math.round(130 * s)
+    // as wide as the features need; the Python side caps it to the view
+    property int wantedWidth: 4 + 2 * pad + captionWidth + pad + Math.max(count * pitch - gap, tile)
+    onWantedWidthChanged: timeline.setWantedWidth(wantedWidth)
+    Component.onCompleted: timeline.setWantedWidth(wantedWidth)
+    // double click by hand: a click selects, and the new selection rebuilds
+    // the tiles, so a tile's own handler never sees the second click
+    property int lastTap: -1
+    property double lastTapTime: 0
     property int pitch: tile + gap
     property int count: timeline.items.length
     // features at or after this slot are rolled back
@@ -24,6 +34,17 @@ Item {
         for (var i = 0; i < count; ++i)
             if (timeline.items[i].kind === "solid") return true
         return false
+    }
+    function tapped(index) {
+        var now = Date.now()
+        if (index === lastTap && now - lastTapTime < Qt.styleHints.mouseDoubleClickInterval) {
+            lastTap = -1
+            timeline.edit(index)
+            return
+        }
+        lastTap = index
+        lastTapTime = now
+        timeline.select(index)
     }
     function slotAt(xInList) {
         return Math.max(0, Math.min(count, Math.round((xInList + list.contentX) / pitch)))
@@ -45,29 +66,28 @@ Item {
         id: card
         x: 2; y: 0
         width: root.width - 4; height: root.height - 4
-        radius: Math.round(10 * s)
+        radius: Math.round(9 * s)
         color: Qt.rgba(Qt.color(th.window).r, Qt.color(th.window).g, Qt.color(th.window).b, 0.94)
         border.width: 1
         border.color: th.line
 
         Text {
             id: caption
-            x: Math.round(12 * s); y: Math.round(6 * s)
-            width: parent.width - 2 * x
-            height: Math.round(18 * s)
-            verticalAlignment: Text.AlignVCenter
+            x: root.pad
+            anchors.verticalCenter: parent.verticalCenter
+            width: root.captionWidth
             elide: Text.ElideRight
             color: root.hovered ? th.text : th.muted
             font.pixelSize: Math.round(12 * s); font.family: th.family
             font.bold: !root.hovered
-            text: root.hovered ? root.hovered : timeline.title + "  ·  " + root.count + (root.count === 1 ? " feature" : " features")
+            text: root.hovered ? root.hovered : timeline.title + "  ·  " + root.count
         }
 
         ListView {
             id: list
-            x: Math.round(10 * s)
-            anchors.top: caption.bottom; anchors.topMargin: Math.round(4 * s)
-            width: parent.width - 2 * x
+            x: caption.x + caption.width + root.pad
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x - root.pad
             height: root.tile
             orientation: ListView.Horizontal
             spacing: root.gap
@@ -92,7 +112,7 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: Math.round(7 * s)
+                    radius: Math.round(6 * s)
                     color: f.selected ? Qt.rgba(Qt.color(th.accent).r, Qt.color(th.accent).g, Qt.color(th.accent).b, 0.25)
                                       : (hover.hovered ? th.card : Qt.color(th.window))
                     border.width: f.selected ? 2 : 1
@@ -100,7 +120,7 @@ Item {
                 }
                 Image {
                     anchors.centerIn: parent
-                    width: Math.round((f.kind === "solid" ? 22 : 18) * s); height: width
+                    width: Math.round((f.kind === "solid" ? 18 : 14) * s); height: width
                     sourceSize.width: 64; sourceSize.height: 64
                     source: f.icon
                     opacity: cell.rolledBack || f.suppressed ? 0.3 : 1.0
@@ -132,8 +152,7 @@ Item {
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
-                    onSingleTapped: timeline.select(index)
-                    onDoubleTapped: timeline.edit(index)
+                    onTapped: root.tapped(index)
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
@@ -153,9 +172,9 @@ Item {
         Item {
             id: marker
             z: 5
-            width: Math.round(14 * s)
-            height: list.height + Math.round(10 * s)
-            y: list.y - Math.round(5 * s)
+            width: Math.round(10 * s)
+            height: list.height + Math.round(8 * s)
+            y: list.y - Math.round(4 * s)
             x: list.x + root.shownSlot * root.pitch - root.gap / 2 - list.contentX - width / 2
             visible: x + width / 2 >= list.x - 1 && x + width / 2 <= list.x + list.width + 1
 
@@ -167,6 +186,7 @@ Item {
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
                 width: parent.width; height: width; radius: width / 2
                 color: th.accent
                 border.width: 1; border.color: Qt.color(th.window)
