@@ -2,37 +2,35 @@
 // Copyright (c) 2026 OficineRobotica
 // Feature timeline of a Part Design Body along the bottom of the 3D view
 // (dtpanels/timeline.py): one tile per feature, the Tip marker can be
-// dragged to roll the model back.
+// dragged to roll the model back, the edges make the bar wider.
 import QtQuick
 
 Item {
     id: root
     property var th: timeline.theme
     property real s: th.s
-    property int tile: Math.round(26 * s)
+    property int tile: Math.round(timeline.tile * s)
     property int gap: Math.round(4 * s)
     property int pad: Math.round(7 * s)
-    property int captionWidth: Math.round(130 * s)
-    // as wide as the features need; the Python side caps it to the view
-    property int wantedWidth: 4 + 2 * pad + captionWidth + pad + Math.max(count * pitch - gap, tile)
-    onWantedWidthChanged: timeline.setWantedWidth(wantedWidth)
-    Component.onCompleted: timeline.setWantedWidth(wantedWidth)
-    // double click by hand: a click selects, and the new selection rebuilds
-    // the tiles, so a tile's own handler never sees the second click
-    property int lastTap: -1
-    property double lastTapTime: 0
+    property int edge: Math.round(6 * s)
+    property int captionWidth: Math.round(120 * s)
     property int pitch: tile + gap
-    property int count: timeline.items.length
+    property int count: features.count
     // features at or after this slot are rolled back
     property int slot: timeline.tip >= 0 ? timeline.tip + 1 : (hasSolid() ? 0 : count)
     property bool dragging: false
     property int dragSlot: slot
     property int shownSlot: dragging ? dragSlot : slot
     property string hovered: ""
+    property string shownBody: ""
+    property int shownTip: -2
+    // double click by hand, so that it survives a redraw between the clicks
+    property int lastTap: -1
+    property double lastTapTime: 0
 
     function hasSolid() {
         for (var i = 0; i < count; ++i)
-            if (timeline.items[i].kind === "solid") return true
+            if (features.get(i).kind === "solid") return true
         return false
     }
     function tapped(index) {
@@ -49,11 +47,36 @@ Item {
     function slotAt(xInList) {
         return Math.max(0, Math.min(count, Math.round((xInList + list.contentX) / pitch)))
     }
-
+    function scrollTo(x) {
+        var low = -list.leftMargin, high = list.contentWidth + list.rightMargin - list.width
+        list.contentX = Math.max(low, Math.min(Math.max(high, low), x))
+    }
+    // scroll just enough to see the Tip marker
+    function showTip() {
+        var at = slot * pitch - gap / 2 - list.contentX
+        if (at > list.width - pitch / 2) scrollTo(list.contentX + at - list.width + pitch)
+        else if (at < pitch / 2) scrollTo(list.contentX + at - pitch)
+    }
+    // the tiles are updated in place: the view keeps its scroll and its tiles
+    function sync() {
+        var items = timeline.items
+        while (features.count > items.length) features.remove(features.count - 1)
+        for (var i = 0; i < items.length; ++i) {
+            if (i < features.count) features.set(i, items[i])
+            else features.append(items[i])
+        }
+        if (timeline.title !== shownBody || timeline.tip !== shownTip) {
+            shownBody = timeline.title
+            shownTip = timeline.tip
+            Qt.callLater(showTip)
+        }
+    }
+    ListModel { id: features }
     Connections {
         target: timeline
-        function onChanged() { Qt.callLater(function() { list.positionViewAtIndex(Math.max(timeline.tip, 0), ListView.Contain) }) }
+        function onChanged() { root.sync() }
     }
+    Component.onCompleted: sync()
 
     // soft shadow
     Rectangle {
@@ -74,7 +97,7 @@ Item {
         Text {
             id: caption
             x: root.pad
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: list.verticalCenter
             width: root.captionWidth
             elide: Text.ElideRight
             color: root.hovered ? th.text : th.muted
@@ -86,48 +109,50 @@ Item {
         ListView {
             id: list
             x: caption.x + caption.width + root.pad
-            anchors.verticalCenter: parent.verticalCenter
+            y: root.pad
             width: parent.width - x - root.pad
             height: root.tile
             orientation: ListView.Horizontal
             spacing: root.gap
+            // room for the Tip marker before the first and after the last tile
+            leftMargin: root.gap
+            rightMargin: root.pitch
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: timeline.items
+            model: features
 
             // the track the features sit on
             Rectangle {
                 parent: list.contentItem
                 z: -1
-                x: 0; y: list.height / 2 - 1
-                width: Math.max(list.contentWidth, list.width); height: 2
+                x: -list.leftMargin; y: list.height / 2 - 1
+                width: Math.max(list.contentWidth + list.leftMargin + list.rightMargin, list.width); height: 2
                 color: th.line
             }
 
             delegate: Item {
                 id: cell
                 width: root.tile; height: root.tile
-                property var f: modelData
                 property bool rolledBack: index >= root.shownSlot
 
                 Rectangle {
                     anchors.fill: parent
                     radius: Math.round(6 * s)
-                    color: f.selected ? Qt.rgba(Qt.color(th.accent).r, Qt.color(th.accent).g, Qt.color(th.accent).b, 0.25)
-                                      : (hover.hovered ? th.card : Qt.color(th.window))
-                    border.width: f.selected ? 2 : 1
-                    border.color: f.selected ? th.accent : (hover.hovered ? th.muted : th.line)
+                    color: model.selected ? Qt.rgba(Qt.color(th.accent).r, Qt.color(th.accent).g, Qt.color(th.accent).b, 0.25)
+                                          : (hover.hovered ? th.card : Qt.color(th.window))
+                    border.width: model.selected ? 2 : 1
+                    border.color: model.selected ? th.accent : (hover.hovered ? th.muted : th.line)
                 }
                 Image {
                     anchors.centerIn: parent
-                    width: Math.round((f.kind === "solid" ? 18 : 14) * s); height: width
+                    width: Math.round(root.tile * (model.kind === "solid" ? 0.7 : 0.55)); height: width
                     sourceSize.width: 64; sourceSize.height: 64
-                    source: f.icon
-                    opacity: cell.rolledBack || f.suppressed ? 0.3 : 1.0
+                    source: model.icon
+                    opacity: cell.rolledBack || model.suppressed ? 0.3 : 1.0
                 }
                 // suppressed: crossed out
                 Rectangle {
-                    visible: f.suppressed
+                    visible: model.suppressed
                     anchors.centerIn: parent
                     width: parent.width * 1.1; height: Math.max(2, Math.round(2 * s))
                     rotation: -45
@@ -135,7 +160,7 @@ Item {
                 }
                 // failed recompute: red underline
                 Rectangle {
-                    visible: f.failed
+                    visible: model.failed
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 3
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: parent.width - 10; height: Math.max(2, Math.round(3 * s)); radius: height / 2
@@ -146,8 +171,8 @@ Item {
                     id: hover
                     cursorShape: Qt.ArrowCursor
                     onHoveredChanged: {
-                        if (hovered) root.hovered = f.label + (f.suppressed ? "  (suppressed)" : "") + (f.failed ? "  (failed)" : "")
-                        else if (root.hovered.indexOf(f.label) === 0) root.hovered = ""
+                        if (hovered) root.hovered = model.label + (model.suppressed ? "  (suppressed)" : "") + (model.failed ? "  (failed)" : "")
+                        else if (root.hovered.indexOf(model.label) === 0) root.hovered = ""
                     }
                 }
                 TapHandler {
@@ -163,8 +188,45 @@ Item {
             WheelHandler {
                 onWheel: function(event) {
                     var d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
-                    list.contentX = Math.max(0, Math.min(list.contentWidth - list.width, list.contentX - d))
+                    root.scrollTo(list.contentX - d)
                 }
+            }
+        }
+
+        // scroll bar under the tiles, when they don't all fit
+        Item {
+            id: scroller
+            x: list.x; width: list.width
+            y: list.y + list.height + Math.round(3 * s)
+            height: Math.max(4, Math.round(5 * s))
+            visible: list.visibleArea.widthRatio < 0.999
+            Rectangle {
+                anchors.fill: parent; radius: height / 2
+                color: th.line; opacity: 0.5
+            }
+            Rectangle {
+                id: thumb
+                x: list.visibleArea.xPosition * scroller.width
+                width: Math.max(list.visibleArea.widthRatio * scroller.width, 2 * height)
+                height: parent.height; radius: height / 2
+                color: thumbArea.pressed || thumbArea.containsMouse ? th.accent : th.muted
+            }
+            MouseArea {
+                id: thumbArea
+                anchors.fill: parent
+                anchors.topMargin: -3; anchors.bottomMargin: -3
+                hoverEnabled: true
+                property real grab: 0
+                function follow(x) {
+                    var total = list.contentWidth + list.leftMargin + list.rightMargin
+                    root.scrollTo((x - grab) / scroller.width * total - list.leftMargin)
+                }
+                onPressed: function(mouse) {
+                    var inThumb = mouse.x >= thumb.x && mouse.x <= thumb.x + thumb.width
+                    grab = inThumb ? mouse.x - thumb.x : thumb.width / 2
+                    follow(mouse.x)
+                }
+                onPositionChanged: function(mouse) { if (pressed) follow(mouse.x) }
             }
         }
 
@@ -173,10 +235,10 @@ Item {
             id: marker
             z: 5
             width: Math.round(10 * s)
-            height: list.height + Math.round(8 * s)
+            height: list.height + Math.round(6 * s)
             y: list.y - Math.round(4 * s)
             x: list.x + root.shownSlot * root.pitch - root.gap / 2 - list.contentX - width / 2
-            visible: x + width / 2 >= list.x - 1 && x + width / 2 <= list.x + list.width + 1
+            visible: x + width / 2 >= list.x && x + width / 2 <= list.x + list.width
 
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -210,6 +272,29 @@ Item {
                     if (target !== root.slot) timeline.rollTo(target)
                 }
                 onCanceled: root.dragging = false
+            }
+        }
+
+        // the left and right edges make the bar wider or narrower (it stays centred)
+        Repeater {
+            model: [-1, 1]
+            MouseArea {
+                property int side: modelData
+                property real startX: 0
+                property real startWidth: 0
+                x: side < 0 ? 0 : card.width - width
+                width: root.edge; height: card.height
+                z: 10
+                cursorShape: Qt.SizeHorCursor
+                onPressed: function(mouse) {
+                    startX = mapToGlobal(mouse.x, 0).x
+                    startWidth = root.width
+                }
+                onPositionChanged: function(mouse) {
+                    if (pressed)
+                        timeline.resizeTo(Math.round(startWidth + 2 * side * (mapToGlobal(mouse.x, 0).x - startX)))
+                }
+                onReleased: timeline.keepWidth()
             }
         }
     }

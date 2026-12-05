@@ -36,7 +36,7 @@ DEFAULTS = {
     'PanelGeometry': '', 'PanelEasing': 'OutQuart', 'PanelAnimMs': 200, 'KeepOpenOnTask': True,
     'ShowOnSelection': True,
     # feature timeline of the Part Design Body
-    'FeatureTimeline': False,
+    'FeatureTimeline': False, 'TimelineIcons': 'Medium', 'TimelineWidth': 0,
     'QmlProperties': True, 'SectionStyle': 'Flat', 'UserTextureDir': '',
     'DefGridStyle': 'Grid', 'TableRows': True,
     # SpaceMouse (the toolbar toggle and these share their parameter)

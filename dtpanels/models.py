@@ -1726,6 +1726,8 @@ class SettingsModel(Model):
                   'selected" is on) or when a task opens'),
             P('FeatureTimeline', 'Feature timeline of the Part Design Body', 'bool', 'Panels',
               tip='Along the bottom of the 3D view; same as the Feature timeline button'),
+            P('TimelineIcons', 'Feature timeline icons', 'enum', 'Panels',
+              options=['Small', 'Medium', 'Large']),
             P('SectionStyle', 'Section style', 'enum', 'Panels', options=['Flat', 'Inset', 'Outset', 'Outline'],
               tip='How the sections of the ShowRoom panels look; panels opened afterwards use it'),
             P('QmlProperties', "ShowRoom's own Data / View editor (switches, sliders)", 'bool',

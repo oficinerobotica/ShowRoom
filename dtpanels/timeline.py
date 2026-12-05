@@ -16,7 +16,9 @@ the tree when the bar takes it up, when it is selected and when a
 feature is picked in the bar: the bar is its history.  It is refreshed by a light
 timer that compares a small signature of the Body: no document observer,
 since a GUI document observer crashed FreeCAD when files were opened (see
-``SceneFX/textures.py``).  Preference ``FeatureTimeline`` (off by
+``SceneFX/textures.py``).  The bar stays centred at the bottom of the
+view; its edges can be dragged to make it wider or narrower (preference
+``TimelineWidth``), and ``TimelineIcons`` sets the size of the tiles.  Preference ``FeatureTimeline`` (off by
 default) switches it on; without Qt Quick there is none.
 """
 from __future__ import annotations
@@ -27,7 +29,10 @@ from typing import Any
 POLL_MS = 400       #: how often the Body is compared with what is drawn
 TREE_SYNC_MS = 250  #: the tree opens to show a selection a moment later
 MARGIN = 14         #: px between the bar and the edges of the 3D view
-HEIGHT = 44         #: px of the bar at font scale 1
+ICON_TILES = {'Small': 22, 'Medium': 28, 'Large': 36}  #: px of a feature tile
+FRAME = 22          #: px of the bar around a tile (padding, scroll bar, shadow)
+DEFAULT_WIDTH = 640  #: px of the bar until it is resized
+MIN_WIDTH = 220
 TIP_TYPE = 'PartDesign::Feature'
 SKETCH_TYPES = ('Sketcher::SketchObject',)
 DATUM_PREFIX = 'PartDesign::'
@@ -117,7 +122,8 @@ class TimelineBridge(QtCore.QObject):
         self._items: list[dict] = []
         self._title = ''
         self._tip = -1
-        self.wanted_width = 0
+        from Utils import prefs
+        self._tile = ICON_TILES.get(prefs.get('TimelineIcons'), ICON_TILES['Medium'])
 
     def show_body(self, body: Any, selected: set[str]) -> None:
         """Rebuild the list of items for ``body``."""
@@ -139,6 +145,7 @@ class TimelineBridge(QtCore.QObject):
                             notify=changed)
     title = QtCore.Property(str, lambda self: self._title, notify=changed)
     tip = QtCore.Property(int, lambda self: self._tip, notify=changed)
+    tile = QtCore.Property(int, lambda self: self._tile, constant=True)
 
     @QtCore.Slot(int)
     def select(self, index: int) -> None:  # noqa: D102
@@ -153,9 +160,15 @@ class TimelineBridge(QtCore.QObject):
         self.manager.later(lambda: self.manager.menu(index))
 
     @QtCore.Slot(int)
-    def setWantedWidth(self, width: int) -> None:  # noqa: D102,N802
-        self.wanted_width = int(width)
-        self.manager.later(self.manager.place)
+    def resizeTo(self, width: int) -> None:  # noqa: D102,N802
+        self.manager.width = int(width)
+        self.manager.place()
+
+    @QtCore.Slot()
+    def keepWidth(self) -> None:  # noqa: D102,N802
+        from Utils import prefs
+        if self.manager.quick is not None:
+            prefs.set('TimelineWidth', self.manager.quick.width())
 
     @QtCore.Slot(int)
     def rollTo(self, slot: int) -> None:  # noqa: D102,N802
@@ -178,6 +191,7 @@ class _Manager:
         self.shown: tuple | None = None
         self.collapsed: tuple | None = None    # the Body last collapsed
         self.was_selected = False
+        self.width = 0          # px asked by dragging an edge, 0: preference
         self.timer = QtCore.QTimer()
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self._watch)
@@ -311,26 +325,33 @@ class _Manager:
                 pass
 
     def place(self) -> None:
-        """Centre the bar at the bottom of the view, as wide as it needs."""
+        """Centre the bar at the bottom of the view.
+
+        The centre never moves: the floating properties panel only makes
+        the bar narrower, on both sides, while it covers one of them."""
         if self.quick is None or self.bridge is None:
             return
-        host, theme = self.host, self.bridge.theme
-        height = int(HEIGHT * theme.get('s', 1.0))
-        left, right = MARGIN, host.width() - MARGIN
-        try:                # leave room for the floating properties panel
+        from Utils import prefs
+        host, scale = self.host, self.bridge.theme.get('s', 1.0)
+        height = int((self.bridge.tile + FRAME) * scale)
+        top = host.height() - height - MARGIN
+        centre = host.width() // 2
+        half = centre - MARGIN
+        try:
             from dtpanels import floating
             panel = floating.occupied(host)
         except Exception:   # noqa: BLE001 - the panel is optional
             panel = None
-        top = host.height() - height - MARGIN
         if panel is not None and panel.bottom() > top:
-            if panel.center().x() > host.width() / 2:
-                right = min(right, panel.left() - MARGIN)
+            if panel.center().x() > centre:
+                half = min(half, panel.left() - MARGIN - centre)
             else:
-                left = max(left, panel.right() + MARGIN)
-        width = max(min(right - left, self.bridge.wanted_width), height)
-        left += (right - left - width) // 2
-        geometry = QtCore.QRect(left, top, width, height)
+                half = min(half, centre - panel.right() - MARGIN)
+        wanted = self.width or prefs.get('TimelineWidth') \
+            or int(DEFAULT_WIDTH * scale)
+        width = min(max(wanted, MIN_WIDTH), 2 * half)
+        width = max(width, height)
+        geometry = QtCore.QRect(centre - width // 2, top, width, height)
         if self.quick.geometry() != geometry:
             self.quick.setGeometry(geometry)
 
@@ -458,6 +479,7 @@ def enabled() -> bool:
 def apply_prefs() -> None:
     """Show or remove the timeline as the preference says."""
     if enabled():
+        manager().stop()            # the bar is made again with the new sizes
         manager().start()
     elif _manager is not None:
         _manager.stop()
