@@ -1,5 +1,45 @@
 # Changelog
 
+## ShowRoom 1.4.1
+
+New
+- Material section in the Appearance panel: a gallery of ten materials (matte plastic, glossy
+  plastic, ABS, rubber, matte metal, polished metal, anodized, brass, copper, glass). A material
+  sets FreeCAD's own material fields and the reflection of the part; Color then changes the
+  colour and keeps the character of the material. Shape (transparency, shininess, reflection,
+  display mode, lighting) stays below, closed, for touch-ups. On single faces the materials
+  work too, without reflections.
+- Reflections: shiny parts reflect a studio around them (a bright ceiling, a soft horizon, a
+  dark floor). Reflection property from 0 to 100 % per object, set by the materials. Shown in
+  Shaded and Flat Lines, on whole bodies, not on the image of a texture.
+- Ambient occlusion computed as ground truth ambient occlusion (GTAO), ported from obelisk79's
+  pull request (#1): exact face normals, clean flat faces, fewer depth reads.
+- While navigating: a new choice, Reduce ambient occlusion, keeps the occlusion at half
+  resolution while the view moves instead of pausing it; the shadows pause.
+- Experimental: ambient occlusion from the depth the view has already drawn (AOFromViewDepth,
+  "From the view depth" in the scene panel), through PySide6.QtOpenGL, so the model is not
+  drawn a second time. Off by default; where QtOpenGL is missing the usual effect is used.
+
+Changed
+- Ambient occlusion: a blur that stays on each surface (less grain on flat faces), an automatic
+  radius that follows the size of the parts, contacts at full strength with a fainter wide halo,
+  and less work for the graphics card.
+- Dragging the parts of an assembly: the shadow catcher keeps its shadow during the drag and is
+  drawn again when the parts stop; shadows and shadow catcher come back only once the mouse
+  button is released.
+- The search for what the effects leave out (transparent parts, annotations) is much faster: on
+  a large assembly a check takes milliseconds instead of about a second.
+- A link selected in an assembly opens the Appearance panel on the part it shows.
+
+Fixed
+- With ambient occlusion on, the view was redrawn all the time while still, which made the
+  whole interface slow.
+- Crash when adding a joint or dragging the parts of an assembly with real-time shadows on.
+- The view was redrawn without end while the axes of an Origin were shown (for example through
+  a link to a Part) with shadows, shadow catcher or ambient occlusion on.
+- A pause of about a second each time the parts of a large assembly stopped during a drag.
+- Ambient occlusion: dotted lines along edges, depending on the graphics driver.
+
 ## ShowRoom 1.4.0
 
 New

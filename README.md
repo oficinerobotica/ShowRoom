@@ -152,6 +152,7 @@ makes shapes much easier to read.
 | `AOIntensity` | strength of the darkening |
 | `AORadius` | distance within which surfaces occlude each other; 0 = automatic (6 % of the size of the model, measured from both the whole model and its typical part) |
 | `AOQuality` | Low / Medium / High: samples per pixel and resolution (new scenes: High) |
+| `AOFromViewDepth` | experimental: computes the occlusion from the depth the view has already drawn (PySide6.QtOpenGL) instead of drawing the model again; off by default, the usual effect is used where QtOpenGL is missing |
 
 ### Appearance and textures
 
@@ -162,8 +163,12 @@ makes shapes much easier to read.
 **Appearance…** (toolbar, or right click on objects) edits the look of the selected objects in
 one task panel; changes show right away, OK keeps them, Cancel puts everything back:
 
-* **Shape**: color with presets, transparency, shininess, display mode, lighting (one or two
-  sides);
+* **Material**: a gallery of ten materials (matte plastic, glossy plastic, ABS, rubber, matte
+  metal, polished metal, anodized, brass, copper, glass) and the color with presets. A material
+  sets FreeCAD's own material fields and the reflection of the part; the color then changes
+  the tint and keeps the character of the material;
+* **Shape** (closed, for touch-ups): transparency, shininess, reflection, display mode,
+  lighting (one or two sides);
 * **Lines and points**: draw style, line color and width, point color and size;
 * **Texture**: *None*, a gallery of materials (wood, brushed metal, concrete, carbon fibre,
   plastic grain, checker, porcelain tiles, rustic tiles, herringbone parquet, steel grating
@@ -203,6 +208,12 @@ with OK. The object gets these properties:
 
 Faces with their own texture are kept in the *Texture faces* group of properties.
 
+Shiny materials (metals, glass, glossy plastic) set the `Reflection` property (0 to 100 %): the
+part reflects a studio around it, a bright ceiling, a soft horizon and a dark floor, blurred on
+rough materials. Reflections show in *Shaded* and *Flat Lines*, on whole bodies (not on single
+faces) and not on the image of a texture; they stay out of the shadows and the ambient
+occlusion.
+
 The image is laid with a box projection: every face takes it from the axis it faces most, at
 real size, with no unwrapping. That suits materials; on round shapes a seam shows where the
 projection changes side. Selecting a PartDesign feature textures its Body, and the texture
@@ -221,6 +232,8 @@ kept on: made for screen recordings. `TurntablePeriod` is the number of seconds 
 
 While a view is rotated, panned or zoomed its effects are paused, and come back a moment after
 it stops. Editing the model or dragging a light is not navigation: shadows stay live.
+Dragging the parts of an assembly counts as navigating until the mouse button is released; the
+shadow catcher keeps its last shadow meanwhile and is drawn again when the parts stop.
 
 | Property (scene configuration) | Meaning |
 | --- | --- |
