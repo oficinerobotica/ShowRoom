@@ -315,6 +315,15 @@ missing from a FreeCAD build, an equivalent widget panel is used instead. Text s
 `FontScale` in `Preferences/Mod/ShowRoom` (parameter editor); `UseQml` = false forces the
 widget panels.
 
+### Feature timeline
+
+*Feature timeline* (button in the settings toolbar, off by default) shows the features of the
+Part Design Body along the bottom of the 3D view, in order, like the timeline of other CAD
+programs. Click a feature to select it, double click to edit it. Drag the Tip marker to roll
+the model back to a feature; right click for Edit, Roll to here, Suppress and Roll to the end.
+The bar follows the active Body, or the Body of the selection. Its width (drag its edges) and
+icon size are kept in Settings > Panels.
+
 ### ShowRoom settings
 
 The last toolbar button (*ShowRoom settings…*, a gear) opens ShowRoom's own settings in the task

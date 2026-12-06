@@ -10,12 +10,18 @@ New
   display mode, lighting) stays below, closed, for touch-ups. On single faces the materials
   work too, without reflections.
 - Reflections: shiny parts reflect a studio around them (a bright ceiling, a soft horizon, a
-  dark floor). Reflection property from 0 to 100 % per object, set by the materials. Shown in
-  Shaded and Flat Lines, on whole bodies, not on the image of a texture.
+  dark floor), blurred on rough materials and tinted by coloured metals. Reflection property
+  from 0 to 100 % per object, set by the materials and adjustable in Shape. Shown in Shaded
+  and Flat Lines, on whole bodies, not on the image of a texture; the reflections stay out of
+  the shadows and the ambient occlusion.
 - Ambient occlusion computed as ground truth ambient occlusion (GTAO), ported from obelisk79's
   pull request (#1): exact face normals, clean flat faces, fewer depth reads.
 - While navigating: a new choice, Reduce ambient occlusion, keeps the occlusion at half
   resolution while the view moves instead of pausing it; the shadows pause.
+- Feature timeline (toolbar button, off by default): the features of the Part Design Body in
+  order along the bottom of the 3D view. Click selects, double click edits, the Tip marker is
+  dragged to roll the model back; right click to edit, suppress, roll to a feature or to the
+  end. Width and icon size in Settings > Panels.
 - Experimental: ambient occlusion from the depth the view has already drawn (AOFromViewDepth,
   "From the view depth" in the scene panel), through PySide6.QtOpenGL, so the model is not
   drawn a second time. Off by default; where QtOpenGL is missing the usual effect is used.
@@ -30,6 +36,9 @@ Changed
 - The search for what the effects leave out (transparent parts, annotations) is much faster: on
   a large assembly a check takes milliseconds instead of about a second.
 - A link selected in an assembly opens the Appearance panel on the part it shows.
+- Appearance: Default look gives back FreeCAD's own material for new shapes and takes the
+  reflection away.
+- Agent guides (AGENTS.md, docs/agents) brought up to date with ShowRoom 1.4.0.
 
 Fixed
 - With ambient occlusion on, the view was redrawn all the time while still, which made the
@@ -39,6 +48,12 @@ Fixed
   a link to a Part) with shadows, shadow catcher or ambient occlusion on.
 - A pause of about a second each time the parts of a large assembly stopped during a drag.
 - Ambient occlusion: dotted lines along edges, depending on the graphics driver.
+- Ambient occlusion: dots and horizontal lines with the orthographic camera.
+- Ambient occlusion: ghost copies of outlines (rings) sliding over the faces while the view
+  moved.
+- Ambient occlusion: a link that shows its object only later kept an old copy of the model.
+- Appearance: a part picked through a link of an assembly was no longer drawn as a bounding
+  box while the panel is open.
 
 ## ShowRoom 1.4.0
 
