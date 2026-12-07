@@ -22,6 +22,8 @@ Item {
     property int dragSlot: slot
     property int shownSlot: dragging ? dragSlot : slot
     property string hovered: ""
+    property int hintIndex: -1
+    property int buttonSize: Math.round(Math.min(tile, 26 * s))
     property string shownBody: ""
     property int shownTip: -2
     // double click by hand, so that it survives a redraw between the clicks
@@ -94,6 +96,13 @@ Item {
         border.width: 1
         border.color: th.line
 
+        // the bar takes every click and wheel turn: none reaches the 3D view
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+
         Text {
             id: caption
             x: root.pad
@@ -110,7 +119,7 @@ Item {
             id: list
             x: caption.x + caption.width + root.pad
             y: root.pad
-            width: parent.width - x - root.pad
+            width: steps.x - x - root.pad
             height: root.tile
             orientation: ListView.Horizontal
             spacing: root.gap
@@ -171,16 +180,27 @@ Item {
                     id: hover
                     cursorShape: Qt.ArrowCursor
                     onHoveredChanged: {
-                        if (hovered) root.hovered = model.label + (model.suppressed ? "  (suppressed)" : "") + (model.failed ? "  (failed)" : "")
-                        else if (root.hovered.indexOf(model.label) === 0) root.hovered = ""
+                        if (hovered) {
+                            root.hovered = model.label + (model.suppressed ? "  (suppressed)" : "") + (model.failed ? "  (failed)" : "")
+                            root.hintIndex = index
+                            timeline.hint(index)
+                        } else {
+                            if (root.hovered.indexOf(model.label) === 0) root.hovered = ""
+                            if (root.hintIndex === index) {
+                                root.hintIndex = -1
+                                timeline.hint(-1)
+                            }
+                        }
                     }
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
+                    gesturePolicy: TapHandler.WithinBounds     // wins over the bar's own MouseArea
                     onTapped: root.tapped(index)
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
+                    gesturePolicy: TapHandler.WithinBounds
                     onTapped: { timeline.select(index); timeline.menu(index) }
                 }
             }
@@ -272,6 +292,38 @@ Item {
                     if (target !== root.slot) timeline.rollTo(target)
                 }
                 onCanceled: root.dragging = false
+            }
+        }
+
+        // one solid feature back / forward
+        Row {
+            id: steps
+            x: card.width - width - root.pad - root.edge / 2
+            anchors.verticalCenter: list.verticalCenter
+            spacing: Math.round(3 * s)
+            Repeater {
+                model: [{ d: -1, glyph: "\u2039", tip: "Roll back one feature" },
+                        { d: 1, glyph: "\u203A", tip: "Roll forward one feature" }]
+                Rectangle {
+                    width: root.buttonSize; height: root.buttonSize
+                    radius: Math.round(6 * s)
+                    color: stepTap.pressed ? th.line : (stepHover.hovered ? th.card : "transparent")
+                    border.width: 1
+                    border.color: stepHover.hovered ? th.muted : th.line
+                    Text {
+                        anchors.centerIn: parent
+                        anchors.verticalCenterOffset: -Math.round(1 * s)
+                        text: modelData.glyph
+                        color: th.text
+                        font.pixelSize: Math.round(18 * s); font.family: th.family; font.bold: true
+                    }
+                    HoverHandler {
+                        id: stepHover
+                        cursorShape: Qt.ArrowCursor
+                        onHoveredChanged: root.hovered = hovered ? modelData.tip : ""
+                    }
+                    TapHandler { id: stepTap; gesturePolicy: TapHandler.WithinBounds; onTapped: timeline.step(modelData.d) }
+                }
             }
         }
 

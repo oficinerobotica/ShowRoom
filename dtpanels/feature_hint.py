@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Copyright (c) 2026 OficineRobotica
+"""What a Part Design feature did, drawn over the model (feature timeline).
+
+The faces a feature made are the faces of its shape that its base
+feature's shape doesn't have.  Both shapes are already in the document,
+so nothing is recomputed: a face is recognised by its kind of surface,
+its area and its centre, which survive the copies and refinements Part
+Design makes of unchanged faces.  The faces are drawn in the accent
+colour, with the profile sketch of the feature (Pad, Pocket...) as
+lines, in an SoAnnotation at the end of the frame: unpickable, out of
+the shadow and ambient occlusion passes, depth-tested against the model.
+Features after the Tip are drawn as they were when they were made.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+ROUNDING = 4            #: decimals of area and centre that identify a face
+TOLERANCE_SHARE = 300   #: tessellation tolerance = shape size / this
+FACE_ALPHA = 0.45       #: opacity of the faces
+LINE_WIDTH = 3.0        #: px of the profile sketch
+NODE_NAME = 'ShowRoomFeatureHint'
+
+
+def _face_key(face: Any) -> tuple:
+    centre = face.CenterOfMass
+    return (face.Surface.__class__.__name__, round(face.Area, ROUNDING),
+            round(centre.x, ROUNDING), round(centre.y, ROUNDING),
+            round(centre.z, ROUNDING))
+
+
+def new_faces(obj: Any) -> list[Any]:
+    """The faces of ``obj``'s shape that its base feature didn't have."""
+    shape = getattr(obj, 'Shape', None)
+    if shape is None or shape.isNull():
+        return []
+    base = getattr(obj, 'BaseFeature', None)
+    old = set()
+    if base is not None and not base.Shape.isNull():
+        old = {_face_key(f) for f in base.Shape.Faces}
+    return [f for f in shape.Faces if _face_key(f) not in old]
+
+
+def profile(obj: Any) -> Any:
+    """The sketch ``obj`` is made from (``obj`` itself for a sketch)."""
+    if obj.TypeId == 'Sketcher::SketchObject':
+        return obj
+    link = getattr(obj, 'Profile', None)
+    sketch = link[0] if isinstance(link, tuple) and link else link
+    shape = getattr(sketch, 'Shape', None)
+    return None if shape is None or shape.isNull() else sketch
+
+
+def _to_global(obj: Any) -> Any:
+    """Matrix from the coordinates of ``obj``'s shape to the document's."""
+    return (obj.getGlobalPlacement() * obj.Placement.inverse()).toMatrix()
+
+
+def _depth(test: bool) -> Any:
+    from pivy import coin
+    node = coin.SoDepthBuffer()
+    node.test = test
+    node.write = False
+    return node
+
+
+def _matrix(matrix: Any) -> Any:
+    from pivy import coin
+    node = coin.SoMatrixTransform()
+    node.matrix.setValue(coin.SbMatrix(*[matrix.A[i] for i in range(16)])
+                         .transpose())
+    return node
+
+
+def _faces_node(faces: list[Any], colour: tuple, tolerance: float) -> Any:
+    from pivy import coin
+    points, indices = [], []
+    for face in faces:
+        verts, tris = face.tessellate(tolerance)
+        start = len(points)
+        points += [(v.x, v.y, v.z) for v in verts]
+        for a, b, c in tris:
+            indices += [start + a, start + b, start + c, -1]
+    sep = coin.SoSeparator()
+    material = coin.SoMaterial()
+    material.diffuseColor = colour
+    material.emissiveColor = tuple(0.35 * c for c in colour)
+    material.transparency = 1.0 - FACE_ALPHA
+    hints = coin.SoShapeHints()
+    hints.vertexOrdering = coin.SoShapeHints.UNKNOWN_ORDERING
+    offset = coin.SoPolygonOffset()
+    offset.factor, offset.units = -1.0, -1.0
+    coords = coin.SoCoordinate3()
+    coords.point.setValues(0, len(points), points)
+    mesh = coin.SoIndexedFaceSet()
+    mesh.coordIndex.setValues(0, len(indices), indices)
+    for node in (material, hints, offset, coords, mesh):
+        sep.addChild(node)
+    return sep
+
+
+def _lines_node(edges: list[Any], colour: tuple, tolerance: float) -> Any:
+    from pivy import coin
+    sep = coin.SoSeparator()
+    material = coin.SoMaterial()
+    material.diffuseColor = colour
+    style = coin.SoDrawStyle()
+    style.lineWidth = LINE_WIDTH
+    sep.addChild(material)
+    sep.addChild(style)
+    for edge in edges:
+        pts = [(p.x, p.y, p.z) for p in edge.discretize(Deflection=tolerance)]
+        if len(pts) < 2:
+            continue
+        coords = coin.SoCoordinate3()
+        coords.point.setValues(0, len(pts), pts)
+        line = coin.SoLineSet()
+        line.numVertices = len(pts)
+        sep.addChild(coords)
+        sep.addChild(line)
+    return sep
+
+
+def make_node(obj: Any, colour: tuple, line_colour: tuple) -> Any:
+    """The hint of feature ``obj`` as a Coin node (None: nothing to show)."""
+    from pivy import coin
+    faces = [] if obj.TypeId == 'Sketcher::SketchObject' else new_faces(obj)
+    sketch = profile(obj)
+    edges = list(sketch.Shape.Edges) if sketch is not None else []
+    if not faces and not edges:
+        return None
+    box = obj.Shape.BoundBox if not obj.Shape.isNull() else None
+    size = box.DiagonalLength if box is not None and box.isValid() else 1.0
+    tolerance = max(size / TOLERANCE_SHARE, 1e-3)
+    root = coin.SoAnnotation()          # end of the frame, out of the effects
+    root.setName(NODE_NAME)
+    pick = coin.SoPickStyle()
+    pick.style = coin.SoPickStyle.UNPICKABLE
+    root.addChild(pick)
+    light = coin.SoLightModel()
+    light.model = coin.SoLightModel.BASE_COLOR
+    root.addChild(light)
+    # off then on: SoAnnotation switches depth testing off behind Coin's
+    # back, a change of value makes Coin switch it on again for real
+    root.addChild(_depth(False))
+    root.addChild(_depth(True))
+    if faces:
+        part = coin.SoSeparator()
+        part.addChild(_matrix(_to_global(obj)))
+        part.addChild(_faces_node(faces, colour, tolerance))
+        root.addChild(part)
+    if edges:
+        part = coin.SoSeparator()
+        part.addChild(_depth(False))    # the profile shows through the model
+        part.addChild(_matrix(_to_global(sketch)))
+        part.addChild(_lines_node(edges, line_colour, tolerance))
+        root.addChild(part)
+    return root

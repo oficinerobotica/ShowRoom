@@ -5,7 +5,9 @@
 The features of the Body (``Body.Group``) in order, each with its tree
 icon, as in the timeline of other CAD programs.  A click selects a
 feature, a double click edits it, the right button opens a menu (edit,
-roll back to here, suppress).  The marker after the Tip can be dragged:
+roll back to here, suppress), the mouse resting on a tile draws what
+that feature made (``feature_hint.py``), and the two buttons on the
+right move the Tip one solid feature back or forward.  The marker after the Tip can be dragged:
 the model rolls back to the last solid feature before it (``Body.Tip``,
 as Part Design's "Set tip").  Features after the Tip are drawn faded,
 suppressed ones crossed out, failed ones underlined in red.
@@ -23,10 +25,13 @@ default) switches it on; without Qt Quick there is none.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import Any
 
 POLL_MS = 400       #: how often the Body is compared with what is drawn
+HINT_DELAY_MS = 120  #: the mouse rests this long on a tile before its hint
+HINT_CACHE = 40     #: hints kept ready (features hovered recently)
 TREE_SYNC_MS = 250  #: the tree opens to show a selection a moment later
 MARGIN = 14         #: px between the bar and the edges of the 3D view
 ICON_TILES = {'Small': 22, 'Medium': 28, 'Large': 36}  #: px of a feature tile
@@ -174,6 +179,19 @@ class TimelineBridge(QtCore.QObject):
     def rollTo(self, slot: int) -> None:  # noqa: D102,N802
         self.manager.later(lambda: self.manager.roll_to(slot))
 
+    @QtCore.Slot(int)
+    def step(self, direction: int) -> None:  # noqa: D102
+        self.manager.later(lambda: self.manager.step(direction))
+
+    @QtCore.Slot(int)
+    def hint(self, index: int) -> None:  # noqa: D102
+        self.manager.hint(index)
+
+
+def _rgb(hex_colour: str) -> tuple:
+    value = hex_colour.lstrip('#')
+    return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
 
 def _url(path: str) -> str:
     return QtCore.QUrl.fromLocalFile(path).toString() if path else ''
@@ -192,6 +210,13 @@ class _Manager:
         self.collapsed: tuple | None = None    # the Body last collapsed
         self.was_selected = False
         self.width = 0          # px asked by dragging an edge, 0: preference
+        self.hint_index = -1
+        self.hint_shown: tuple | None = None    # (scene graph, node)
+        self.hints: dict[tuple, Any] = {}
+        self.hint_timer = QtCore.QTimer()
+        self.hint_timer.setSingleShot(True)
+        self.hint_timer.setInterval(HINT_DELAY_MS)
+        self.hint_timer.timeout.connect(self._show_hint)
         self.timer = QtCore.QTimer()
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self._watch)
@@ -268,6 +293,8 @@ class _Manager:
         selected = {o.Name for o in Gui.Selection.getSelection()}
         key = (body.Document.Name, body.Name)
         body_selected = body.Name in selected
+        if key != self.collapsed:
+            self.hints.clear()
         if key != self.collapsed or (body_selected and not self.was_selected):
             self.collapsed = key
             collapse(body)
@@ -298,6 +325,8 @@ class _Manager:
         quick.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
         quick.setClearColor(QtCore.Qt.transparent)
         quick.setResizeMode(QtQuickWidgets.QQuickWidget.SizeRootObjectToView)
+        # a right click on the bar must not open the 3D view's menu too
+        quick.setContextMenuPolicy(QtCore.Qt.PreventContextMenu)
         quick.rootContext().setContextProperty('timeline', bridge)
         quick.setSource(QtCore.QUrl.fromLocalFile(
             os.path.join(QML, 'FeatureTimeline.qml')))
@@ -315,6 +344,7 @@ class _Manager:
         return True
 
     def _drop(self) -> None:
+        self.hint(-1)
         quick, self.quick, self.bridge, self.host = self.quick, None, None, None
         self.shown = None
         if quick is not None:
@@ -410,6 +440,75 @@ class _Manager:
         finally:
             doc.commitTransaction()
         self._watch()
+
+    def step(self, direction: int) -> None:
+        """Move the Tip to the previous (-1) or next (+1) solid feature."""
+        if self.body is None:
+            return
+        items = features(self.body)
+        solids = [i for i, o in enumerate(items) if kind_of(o) == 'solid']
+        tip = tip_index(items, self.body.Tip)
+        if direction < 0:
+            before = [i for i in solids if i < tip]
+            if before:
+                self.roll_to(before[-1] + 1)
+        else:
+            after = [i for i in solids if i > tip]
+            if after:
+                self.roll_to(after[0] + 1)
+
+    # ----------------------------------------------------------- hints
+    def hint(self, index: int) -> None:
+        """Show what the feature at ``index`` made, soon (-1: nothing)."""
+        self.hint_index = index
+        if index < 0:
+            self.hint_timer.stop()
+            self._remove_hint()
+        else:
+            self.hint_timer.start()
+
+    def _remove_hint(self) -> None:
+        if self.hint_shown is not None:
+            scene, node = self.hint_shown
+            self.hint_shown = None
+            with contextlib.suppress(Exception):    # the view may be gone
+                scene.removeChild(node)
+
+    def _show_hint(self) -> None:
+        try:
+            self._remove_hint()
+            obj = self._feature(self.hint_index)
+            view = self._active_view()
+            if obj is None or view is None or kind_of(obj) == 'datum':
+                return
+            node = self._hint_node(obj)
+            if node is not None:
+                scene = view.getSceneGraph()
+                scene.addChild(node)
+                self.hint_shown = (scene, node)
+        except Exception as error:  # noqa: BLE001 - timer boundary
+            import FreeCAD as App
+            App.Console.PrintWarning(
+                'ShowRoom: feature timeline hint: %s\n' % error)
+
+    def _hint_node(self, obj: Any) -> Any:
+        from dtpanels import feature_hint
+        shape = obj.Shape
+        key = (obj.Document.Name, obj.Name,
+               0 if shape.isNull() else shape.hashCode())
+        if key not in self.hints:
+            if len(self.hints) >= HINT_CACHE:
+                self.hints.clear()
+            accent = _rgb(self.bridge.theme['accent'])
+            line = tuple(0.55 * c for c in accent)
+            self.hints[key] = feature_hint.make_node(obj, accent, line)
+        return self.hints[key]
+
+    @staticmethod
+    def _active_view() -> Any:
+        import FreeCADGui as Gui
+        view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument else None
+        return view if hasattr(view, 'getSceneGraph') else None
 
     def toggle_suppressed(self, index: int) -> None:
         obj = self._feature(index)
