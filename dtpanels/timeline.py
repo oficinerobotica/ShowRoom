@@ -77,6 +77,21 @@ def kind_of(obj: Any) -> str:
     return 'other'
 
 
+SUBTRACTIVE = ('Pocket', 'Groove', 'Hole')
+
+
+def operation_of(obj: Any) -> str:
+    """'add' or 'sub' for a feature that adds or removes material, else ''."""
+    op = getattr(obj, 'Operation', None)        # FreeCAD 26.3 and later
+    if isinstance(op, str) and hasattr(obj, 'AddSubShape'):
+        return 'add' if op == 'Union' else 'sub'
+    if not hasattr(obj, 'AddSubShape'):
+        return ''
+    name = obj.TypeId.replace(DATUM_PREFIX, '')
+    return 'sub' if name in SUBTRACTIVE or name.startswith('Subtractive') \
+        else 'add'
+
+
 def failed(obj: Any) -> bool:
     """True when ``obj`` failed its last recompute."""
     state = getattr(obj, 'State', [])
@@ -136,6 +151,7 @@ class TimelineBridge(QtCore.QObject):
         items = features(body)
         self._tip = tip_index(items, body.Tip)
         self._items = [dict(name=o.Name, label=o.Label, kind=kind_of(o),
+                            op=operation_of(o),
                             icon=_url(_icon_file(o)),
                             suppressed=bool(getattr(o, 'Suppressed', False)),
                             canSuppress=hasattr(o, 'Suppressed'),
@@ -186,6 +202,40 @@ class TimelineBridge(QtCore.QObject):
     @QtCore.Slot(int)
     def hint(self, index: int) -> None:  # noqa: D102
         self.manager.hint(index)
+
+
+def _bar_widget(QtQuickWidgets: Any) -> type:  # noqa: N803
+    """A QQuickWidget that lets no mouse event through to the 3D view.
+
+    An event the QML leaves unaccepted (the release of a right click on a
+    tile) goes on to the parent widget: FreeCAD's navigation opened its
+    own menu too."""
+    class TimelineWidget(QtQuickWidgets.QQuickWidget):
+        def _swallow(self, base: Any, event: Any) -> None:
+            base(self, event)
+            event.accept()
+
+        def mousePressEvent(self, event: Any) -> None:  # noqa: N802,D102
+            self._swallow(QtQuickWidgets.QQuickWidget.mousePressEvent, event)
+
+        def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802,D102
+            self._swallow(QtQuickWidgets.QQuickWidget.mouseReleaseEvent,
+                          event)
+
+        def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802,D102
+            self._swallow(QtQuickWidgets.QQuickWidget.mouseDoubleClickEvent,
+                          event)
+
+        def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802,D102
+            self._swallow(QtQuickWidgets.QQuickWidget.mouseMoveEvent, event)
+
+        def wheelEvent(self, event: Any) -> None:  # noqa: N802,D102
+            self._swallow(QtQuickWidgets.QQuickWidget.wheelEvent, event)
+
+        def contextMenuEvent(self, event: Any) -> None:  # noqa: N802,D102
+            event.accept()
+
+    return TimelineWidget
 
 
 def _rgb(hex_colour: str) -> tuple:
@@ -320,7 +370,7 @@ class _Manager:
             self.stop()
             return False
         bridge = TimelineBridge(self)
-        quick = QtQuickWidgets.QQuickWidget(host)
+        quick = _bar_widget(QtQuickWidgets)(host)
         quick.setAttribute(QtCore.Qt.WA_AlwaysStackOnTop, True)
         quick.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
         quick.setClearColor(QtCore.Qt.transparent)
@@ -499,9 +549,11 @@ class _Manager:
         if key not in self.hints:
             if len(self.hints) >= HINT_CACHE:
                 self.hints.clear()
-            accent = _rgb(self.bridge.theme['accent'])
-            line = tuple(0.55 * c for c in accent)
-            self.hints[key] = feature_hint.make_node(obj, accent, line)
+            theme = self.bridge.theme
+            colour = _rgb(theme[{'add': 'ok', 'sub': 'bad'}.get(
+                operation_of(obj), 'accent')])
+            line = tuple(0.55 * c for c in colour)
+            self.hints[key] = feature_hint.make_node(obj, colour, line)
         return self.hints[key]
 
     @staticmethod
