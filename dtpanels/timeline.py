@@ -5,23 +5,26 @@
 The features of the Body (``Body.Group``) in order, each with its tree
 icon, as in the timeline of other CAD programs.  A click selects a
 feature, a double click edits it, the right button opens a menu (edit,
-roll back to here, suppress), the mouse resting on a tile draws what
-that feature made (``feature_hint.py``), and the two buttons on the
-right move the Tip one solid feature back or forward.  The marker after the Tip can be dragged:
-the model rolls back to the last solid feature before it (``Body.Tip``,
-as Part Design's "Set tip").  Features after the Tip are drawn faded,
-suppressed ones crossed out, failed ones underlined in red.
+roll to here, suppress), and the mouse resting on a tile draws what that
+feature made (``feature_hint.py``).  The marker after the Tip can be
+dragged, and the two buttons on the right step it: the model rolls back
+to the last solid feature before it (``Body.Tip``, as Part Design's
+"Set tip").  Features after the Tip are drawn faded, suppressed ones
+crossed out, failed ones underlined in red.
 
 The bar follows the active Body, or the Body of the selection, and keeps
-the last one while nothing points elsewhere.  The Body is collapsed in
-the tree when the bar takes it up, when it is selected and when a
-feature is picked in the bar: the bar is its history.  It is refreshed by a light
-timer that compares a small signature of the Body: no document observer,
-since a GUI document observer crashed FreeCAD when files were opened (see
-``SceneFX/textures.py``).  The bar stays centred at the bottom of the
-view; its edges can be dragged to make it wider or narrower (preference
-``TimelineWidth``), and ``TimelineIcons`` sets the size of the tiles.  Preference ``FeatureTimeline`` (off by
-default) switches it on; without Qt Quick there is none.
+the last one while nothing points elsewhere; the Body is folded in the
+tree, since the bar shows its history.  It slides in and out (as long as
+the floating panel's animation, ``PanelAnimMs``) and goes at once when
+another tab, such as the Start page, covers its 3D view.  It stays
+centred at the bottom of the view; its edges set its width (preference
+``TimelineWidth``), ``TimelineIcons`` the size of the tiles.
+
+A light timer compares a small signature of the Body with what is drawn:
+no document observer, since a GUI document observer crashed FreeCAD when
+files were opened (see ``SceneFX/textures.py``).  Preference
+``FeatureTimeline`` (off by default) switches the bar on; without Qt
+Quick there is none.
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ import contextlib
 import os
 from typing import Any
 
+MAX_ANIM_MS = 400   #: the bar never takes longer to slide in or out
+ANIM_SLACK_MS = 40  #: the bar is hidden this long after its slide ends
 POLL_MS = 400       #: how often the Body is compared with what is drawn
 HINT_DELAY_MS = 120  #: the mouse rests this long on a tile before its hint
 HINT_CACHE = 40     #: hints kept ready (features hovered recently)
@@ -161,6 +166,7 @@ class TimelineBridge(QtCore.QObject):
     """The Body as QML sees it, and what QML can ask for."""
 
     changed = QtCore.Signal()
+    showingChanged = QtCore.Signal()
 
     def __init__(self, manager: _Manager) -> None:
         super().__init__()
@@ -172,6 +178,19 @@ class TimelineBridge(QtCore.QObject):
         self._tip = -1
         from Utils import prefs
         self._tile = ICON_TILES.get(prefs.get('TimelineIcons'), ICON_TILES['Medium'])
+        self._anim_ms = max(0, min(prefs.get('PanelAnimMs'), MAX_ANIM_MS))
+        self._showing = False
+
+    @property
+    def showing(self) -> bool:
+        """True while the bar is on screen or sliding in."""
+        return self._showing
+
+    def set_showing(self, on: bool) -> None:
+        """Slide the bar in (True) or out (False)."""
+        if on != self._showing:
+            self._showing = on
+            self.showingChanged.emit()
 
     def show_body(self, body: Any, selected: set[str]) -> None:
         """Rebuild the list of items for ``body``."""
@@ -195,6 +214,9 @@ class TimelineBridge(QtCore.QObject):
     title = QtCore.Property(str, lambda self: self._title, notify=changed)
     tip = QtCore.Property(int, lambda self: self._tip, notify=changed)
     tile = QtCore.Property(int, lambda self: self._tile, constant=True)
+    animMs = QtCore.Property(int, lambda self: self._anim_ms, constant=True)
+    visible = QtCore.Property(bool, lambda self: self._showing,
+                              notify=showingChanged)
 
     @QtCore.Slot(int)
     def select(self, index: int) -> None:  # noqa: D102
@@ -266,6 +288,14 @@ def _bar_widget(QtQuickWidgets: Any) -> type:  # noqa: N803
     return TimelineWidget
 
 
+def _retire(quick: Any) -> None:
+    try:
+        quick.hide()
+        quick.deleteLater()
+    except RuntimeError:    # its 3D view was closed with it
+        pass
+
+
 def _rgb(hex_colour: str) -> tuple:
     value = hex_colour.lstrip('#')
     return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))
@@ -288,6 +318,7 @@ class _Manager:
         self.collapsed: tuple | None = None    # the Body last collapsed
         self.was_selected = False
         self.width = 0          # px asked by dragging an edge, 0: preference
+        self.mdi: Any = None
         self.hint_index = -1
         self.hint_shown: tuple | None = None    # (scene graph, node)
         self.hints: dict[tuple, Any] = {}
@@ -305,8 +336,19 @@ class _Manager:
         self._watch()
 
     def stop(self) -> None:
+        """Stop following; the bar slides out, then goes."""
         self.timer.stop()
-        self._drop()
+        self.hint(-1)
+        quick, bridge = self.quick, self.bridge
+        if quick is not None and bridge.showing and quick.isVisible():
+            self.quick, self.bridge, self.host, self.shown = (None,) * 4
+            bridge.set_showing(False)
+            timer = QtCore.QTimer(quick)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: _retire(quick))
+            timer.start(bridge.animMs + ANIM_SLACK_MS)
+        else:
+            self._drop()
         self.body = None
 
     def later(self, job: Any, delay_ms: int = 0) -> None:
@@ -359,8 +401,11 @@ class _Manager:
         import FreeCADGui as Gui
         body = self._wanted_body()
         host = self._view_widget()
+        if host is not None and not self._in_front(host):
+            self._conceal(animated=False)   # the Start page or another view
+            return
         if body is None or host is None:
-            self._drop()
+            self._conceal(animated=True)
             self.body = body
             return
         self.body = body
@@ -368,6 +413,7 @@ class _Manager:
             self._drop()
             if not self._make(host):
                 return
+        self._reveal()
         selected = {o.Name for o in Gui.Selection.getSelection()}
         key = (body.Document.Name, body.Name)
         body_selected = body.Name in selected
@@ -382,6 +428,49 @@ class _Manager:
             self.shown = shown
             self.bridge.show_body(body, selected)
         self.place()
+
+    def _in_front(self, host: Any) -> bool:
+        """True while ``host``'s window is the one in front.
+
+        The bar is drawn over the whole main window (it stays on top of
+        its siblings), so it must go when another tab, such as the Start
+        page, is in front of its 3D view."""
+        import FreeCADGui as Gui
+        main = Gui.getMainWindow()
+        if host.window() is not main:       # an undocked 3D view
+            return True
+        try:
+            sub = self.mdi.currentSubWindow() if self.mdi is not None \
+                else None
+        except RuntimeError:
+            sub = self.mdi = None
+        if self.mdi is None:
+            self.mdi = main.findChild(_qt()[2].QMdiArea)
+            sub = self.mdi.currentSubWindow() if self.mdi is not None \
+                else None
+        return sub is None or sub.isAncestorOf(host)
+
+    def _reveal(self) -> None:
+        if self.quick.isHidden():
+            self.quick.show()
+            self.quick.raise_()
+        self.bridge.set_showing(True)
+
+    def _conceal(self, animated: bool) -> None:
+        if self.quick is None:
+            return
+        self.hint(-1)
+        self.bridge.set_showing(False)
+        if animated:
+            self.later(self._hide_widget,
+                       self.bridge.animMs + ANIM_SLACK_MS)
+        else:
+            self._hide_widget()
+
+    def _hide_widget(self) -> None:
+        """Hide the bar once it has slid out (unless it came back)."""
+        if self.quick is not None and not self.bridge.showing:
+            self.quick.hide()
 
     @staticmethod
     def _view_widget() -> Any:
@@ -417,18 +506,14 @@ class _Manager:
         self.shown = None
         quick.show()
         quick.raise_()
-        return True
+        return True         # _reveal() slides it in
 
     def _drop(self) -> None:
         self.hint(-1)
         quick, self.quick, self.bridge, self.host = self.quick, None, None, None
         self.shown = None
         if quick is not None:
-            try:
-                quick.hide()
-                quick.deleteLater()
-            except RuntimeError:    # its 3D view was closed with it
-                pass
+            _retire(quick)
 
     def place(self) -> None:
         """Centre the bar at the bottom of the view.

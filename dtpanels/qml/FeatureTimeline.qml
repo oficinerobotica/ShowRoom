@@ -2,11 +2,19 @@
 // Copyright (c) 2026 OficineRobotica
 // Feature timeline of a Part Design Body along the bottom of the 3D view
 // (dtpanels/timeline.py): one tile per feature, the Tip marker can be
-// dragged to roll the model back, the edges make the bar wider.
+// dragged to roll the model back, the edges make the bar wider; it
+// slides in and out (timeline.visible, timeline.animMs).
 import QtQuick
 
 Item {
     id: root
+    // slides up and fades in when the bar comes, down and out when it goes
+    opacity: timeline.visible ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: timeline.animMs; easing.type: Easing.OutCubic } }
+    transform: Translate {
+        y: timeline.visible ? 0 : root.height
+        Behavior on y { NumberAnimation { duration: timeline.animMs; easing.type: Easing.OutCubic } }
+    }
     property var th: timeline.theme
     property real s: th.s
     property int tile: Math.round(timeline.tile * s)
