@@ -3,7 +3,8 @@
 // Feature timeline of a Part Design Body along the bottom of the 3D view
 // (dtpanels/timeline.py): one tile per feature, the Tip marker can be
 // dragged to roll the model back, the edges make the bar wider; it
-// slides in and out (timeline.visible, timeline.animMs).
+// slides in and out (timeline.visible, timeline.animMs); the pin
+// chooses between always there and hiding when the mouse leaves.
 import QtQuick
 
 Item {
@@ -322,6 +323,33 @@ Item {
                         onHoveredChanged: root.hovered = hovered ? modelData.tip : ""
                     }
                     TapHandler { id: stepTap; onTapped: timeline.step(modelData.d) }
+                }
+            }
+            // pinned: the bar stays; not pinned: it hides when the mouse leaves
+            Rectangle {
+                width: root.buttonSize; height: root.buttonSize
+                radius: Math.round(6 * s)
+                color: pinTap.pressed ? th.line : (pinHover.hovered ? th.card : "transparent")
+                border.width: 1
+                border.color: pinHover.hovered ? th.muted : th.line
+                Image {
+                    anchors.centerIn: parent
+                    width: Math.round(root.buttonSize * 0.65); height: width
+                    sourceSize.width: 48; sourceSize.height: 48
+                    source: timeline.pinIcon
+                }
+                function tip() {
+                    return timeline.pinned ? "Pinned: the bar stays (click to let it hide)"
+                                           : "Hides when the mouse leaves, comes back at the bottom edge (click to pin)"
+                }
+                HoverHandler {
+                    id: pinHover
+                    cursorShape: Qt.ArrowCursor
+                    onHoveredChanged: root.hovered = hovered ? parent.tip() : ""
+                }
+                TapHandler {
+                    id: pinTap
+                    onTapped: { timeline.togglePin(); root.hovered = "" }
                 }
             }
         }

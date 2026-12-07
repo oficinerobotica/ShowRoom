@@ -32,6 +32,10 @@ import contextlib
 import os
 from typing import Any
 
+CURSOR_MS = 100     #: how often the mouse is looked at while the bar may hide
+HIDE_DELAY_MS = 1500  #: the mouse is away this long before the bar hides
+GRACE_MS = 1500     #: extra time a bar that just came back stays
+EDGE_PX = 4         #: px from the bottom of the view that bring the bar back
 MAX_ANIM_MS = 400   #: the bar never takes longer to slide in or out
 ANIM_SLACK_MS = 40  #: the bar is hidden this long after its slide ends
 POLL_MS = 400       #: how often the Body is compared with what is drawn
@@ -167,6 +171,7 @@ class TimelineBridge(QtCore.QObject):
 
     changed = QtCore.Signal()
     showingChanged = QtCore.Signal()
+    pinnedChanged = QtCore.Signal()
 
     def __init__(self, manager: _Manager) -> None:
         super().__init__()
@@ -217,6 +222,24 @@ class TimelineBridge(QtCore.QObject):
     animMs = QtCore.Property(int, lambda self: self._anim_ms, constant=True)
     visible = QtCore.Property(bool, lambda self: self._showing,
                               notify=showingChanged)
+    pinned = QtCore.Property(bool, lambda self: self.manager.pinned,
+                             notify=pinnedChanged)
+    pinIcon = QtCore.Property(str, lambda self: self._pin_icon(),
+                              notify=pinnedChanged)
+
+    def _pin_icon(self) -> str:
+        import base64
+
+        from dtpanels.floating import pin_svg
+        on = self.manager.pinned
+        svg = pin_svg(on, self._theme['accent' if on else 'muted'])
+        return 'data:image/svg+xml;base64,' + \
+            base64.b64encode(svg.encode()).decode()
+
+    @QtCore.Slot()
+    def togglePin(self) -> None:  # noqa: D102,N802
+        self.manager.later(
+            lambda: self.manager.set_pinned(not self.manager.pinned))
 
     @QtCore.Slot(int)
     def select(self, index: int) -> None:  # noqa: D102
@@ -319,6 +342,14 @@ class _Manager:
         self.was_selected = False
         self.width = 0          # px asked by dragging an edge, 0: preference
         self.mdi: Any = None
+        self.body_key: tuple | None = None
+        from Utils import prefs
+        self.pinned = prefs.get('TimelinePinned')
+        self.tucked = False     # hidden by itself until the mouse comes back
+        self.outside_ms = 0
+        self.cursor_timer = QtCore.QTimer()
+        self.cursor_timer.setInterval(CURSOR_MS)
+        self.cursor_timer.timeout.connect(self._autohide)
         self.hint_index = -1
         self.hint_shown: tuple | None = None    # (scene graph, node)
         self.hints: dict[tuple, Any] = {}
@@ -332,12 +363,17 @@ class _Manager:
 
     # ----------------------------------------------------------- following
     def start(self) -> None:
+        from Utils import prefs
+        self.pinned = prefs.get('TimelinePinned')
+        self.tucked = False
         self.timer.start()
+        self.cursor_timer.start()
         self._watch()
 
     def stop(self) -> None:
         """Stop following; the bar slides out, then goes."""
         self.timer.stop()
+        self.cursor_timer.stop()
         self.hint(-1)
         quick, bridge = self.quick, self.bridge
         if quick is not None and bridge.showing and quick.isVisible():
@@ -408,14 +444,19 @@ class _Manager:
             self._conceal(animated=True)
             self.body = body
             return
-        self.body = body
+        key = (body.Document.Name, body.Name)
+        new_body = key != self.body_key
+        self.body, self.body_key = body, key
         if host is not self.host:
             self._drop()
             if not self._make(host):
                 return
-        self._reveal()
+            new_body = True
+        if new_body and not self.pinned:
+            self._untuck()          # shows what it took up, then may hide
+        if not self.tucked:
+            self._reveal()
         selected = {o.Name for o in Gui.Selection.getSelection()}
-        key = (body.Document.Name, body.Name)
         body_selected = body.Name in selected
         if key != self.collapsed:
             self.hints.clear()
@@ -449,6 +490,53 @@ class _Manager:
             sub = self.mdi.currentSubWindow() if self.mdi is not None \
                 else None
         return sub is None or sub.isAncestorOf(host)
+
+    # ----------------------------------------------------------- autohide
+    def set_pinned(self, on: bool) -> None:
+        """Pinned: the bar stays; not pinned: it hides when the mouse leaves."""
+        from Utils import prefs
+        self.pinned = on
+        prefs.set('TimelinePinned', on)
+        if self.bridge is not None:
+            self.bridge.pinnedChanged.emit()
+        self._untuck()
+
+    def _untuck(self) -> None:
+        self.outside_ms = -GRACE_MS
+        if self.tucked:
+            self.tucked = False
+            if self.quick is not None:
+                self._reveal()
+
+    def _autohide(self) -> None:
+        """Not pinned: hide the bar when the mouse stays away from it, and
+        bring it back when the mouse touches the bottom of the view under it."""
+        if self.pinned or self.quick is None:
+            return
+        try:
+            _, QtGui, QtWidgets = _qt()
+            host, bar = self.host, self.quick.geometry()
+            pos = host.mapFromGlobal(QtGui.QCursor.pos())
+            if self.tucked:
+                under = bar.left() - MARGIN <= pos.x() <= bar.right() + MARGIN
+                if under and host.height() - EDGE_PX <= pos.y() <= host.height() \
+                        and self._in_front(host):
+                    self._untuck()
+                return
+            if self.quick.isHidden():
+                return
+            if bar.adjusted(-4, -4, 4, 4).contains(pos):
+                self.outside_ms = 0
+                return
+            if QtWidgets.QApplication.activePopupWidget() is not None or \
+                    QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:
+                return              # a menu is open, something is dragged
+            self.outside_ms += CURSOR_MS
+            if self.outside_ms >= HIDE_DELAY_MS:
+                self.tucked = True
+                self._conceal(animated=True)
+        except RuntimeError:        # the view went away: the poll will see
+            pass
 
     def _reveal(self) -> None:
         if self.quick.isHidden():

@@ -953,15 +953,19 @@ class FloatingPanel(QtWidgets.QFrame):
         p.drawPath(path)
 
 
+def pin_svg(on, color):
+    """A push pin (SVG): upright and filled when pinned, tilted outline when not."""
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            '<g transform="rotate(%d 12 12)" fill="%s" stroke="%s" stroke-width="1.6" '
+            'stroke-linejoin="round" stroke-linecap="round">'
+            '<path d="M8 3h8l-1.5 6 3.5 3.5H6L9.5 9z" fill-opacity="%s"/>'
+            '<path d="M12 12.5V21" fill="none"/></g></svg>'
+            % (0 if on else 40, color, color, '1' if on else '0'))
+
+
 def _pin_icon(on, color, accent):
     """A push pin: upright and filled when pinned, tilted outline when not."""
-    c = (accent if on else color).name()
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-           '<g transform="rotate(%d 12 12)" fill="%s" stroke="%s" stroke-width="1.6" '
-           'stroke-linejoin="round" stroke-linecap="round">'
-           '<path d="M8 3h8l-1.5 6 3.5 3.5H6L9.5 9z" fill-opacity="%s"/>'
-           '<path d="M12 12.5V21" fill="none"/></g></svg>'
-           % (0 if on else 40, c, c, '1' if on else '0'))
+    svg = pin_svg(on, (accent if on else color).name())
     pm = QtGui.QPixmap()
     pm.loadFromData(QtCore.QByteArray(svg.encode()), 'SVG')
     if not pm.isNull():
