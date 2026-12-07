@@ -8,11 +8,14 @@ in the document, so nothing is recomputed.  A face is recognised by its
 surface (a plane by its normal and distance, a cylinder by its axis and
 radius...), not by its outline: a face that a chamfer or a hole only
 trims keeps its surface and is not one of the faces the feature made.
-Faces on other kinds of surface are recognised by area and centre.  The faces are drawn in the accent
-colour, with the profile sketch of the feature (Pad, Pocket...) as
-lines, in an SoAnnotation at the end of the frame: unpickable, out of
-the shadow and ambient occlusion passes, depth-tested against the model.
-Features after the Tip are drawn as they were when they were made.
+Faces on other kinds of surface are recognised by area and centre.
+
+The faces are drawn in green or red (adds or removes material, else the
+accent colour), with the profile sketch of the feature (Pad, Pocket...)
+as lines, in an SoAnnotation at the end of the frame: unpickable and out
+of the shadow and ambient occlusion passes.  Faces behind the model show
+through it, fainter than the ones in sight.  Features after the Tip are
+drawn as they were when they were made.
 """
 from __future__ import annotations
 
@@ -20,7 +23,8 @@ from typing import Any
 
 ROUNDING = 4            #: decimals of the numbers that identify a surface
 TOLERANCE_SHARE = 300   #: tessellation tolerance = shape size / this
-FACE_ALPHA = 0.45       #: opacity of the faces
+FACE_ALPHA = 0.45       #: opacity of the faces in sight
+HIDDEN_ALPHA = 0.22     #: opacity of the faces behind the model
 LINE_WIDTH = 3.0        #: px of the profile sketch
 NODE_NAME = 'ShowRoomFeatureHint'
 
@@ -115,7 +119,7 @@ def _matrix(matrix: Any) -> Any:
     return node
 
 
-def _faces_node(faces: list[Any], colour: tuple, tolerance: float) -> Any:
+def _faces_node(faces: list[Any], tolerance: float) -> Any:
     from pivy import coin
     points, indices = [], []
     for face in faces:
@@ -125,10 +129,6 @@ def _faces_node(faces: list[Any], colour: tuple, tolerance: float) -> Any:
         for a, b, c in tris:
             indices += [start + a, start + b, start + c, -1]
     sep = coin.SoSeparator()
-    material = coin.SoMaterial()
-    material.diffuseColor = colour
-    material.emissiveColor = tuple(0.35 * c for c in colour)
-    material.transparency = 1.0 - FACE_ALPHA
     hints = coin.SoShapeHints()
     hints.vertexOrdering = coin.SoShapeHints.UNKNOWN_ORDERING
     offset = coin.SoPolygonOffset()
@@ -137,9 +137,18 @@ def _faces_node(faces: list[Any], colour: tuple, tolerance: float) -> Any:
     coords.point.setValues(0, len(points), points)
     mesh = coin.SoIndexedFaceSet()
     mesh.coordIndex.setValues(0, len(indices), indices)
-    for node in (material, hints, offset, coords, mesh):
+    for node in (hints, offset, coords, mesh):
         sep.addChild(node)
     return sep
+
+
+def _material(colour: tuple, alpha: float) -> Any:
+    from pivy import coin
+    material = coin.SoMaterial()
+    material.diffuseColor = colour
+    material.emissiveColor = tuple(0.35 * c for c in colour)
+    material.transparency = 1.0 - alpha
+    return material
 
 
 def _lines_node(edges: list[Any], colour: tuple, tolerance: float) -> Any:
@@ -188,9 +197,16 @@ def make_node(obj: Any, colour: tuple, line_colour: tuple) -> Any:
     root.addChild(_depth(False))
     root.addChild(_depth(True))
     if faces:
+        # drawn twice: faint through the model, stronger where in sight
+        mesh = _faces_node(faces, tolerance)
         part = coin.SoSeparator()
         part.addChild(_matrix(_to_global(obj)))
-        part.addChild(_faces_node(faces, colour, tolerance))
+        for test, alpha in ((False, HIDDEN_ALPHA), (True, FACE_ALPHA)):
+            layer = coin.SoSeparator()
+            layer.addChild(_depth(test))
+            layer.addChild(_material(colour, alpha))
+            layer.addChild(mesh)
+            part.addChild(layer)
         root.addChild(part)
     if edges:
         part = coin.SoSeparator()
