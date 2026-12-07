@@ -96,13 +96,6 @@ Item {
         border.width: 1
         border.color: th.line
 
-        // the bar takes every click and wheel turn: none reaches the 3D view
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onWheel: function(wheel) { wheel.accepted = true }
-        }
-
         Text {
             id: caption
             x: root.pad
@@ -211,12 +204,10 @@ Item {
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
-                    gesturePolicy: TapHandler.WithinBounds     // wins over the bar's own MouseArea
                     onTapped: root.tapped(index)
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    gesturePolicy: TapHandler.WithinBounds
                     onTapped: { timeline.select(index); timeline.menu(index) }
                 }
             }
@@ -338,7 +329,7 @@ Item {
                         cursorShape: Qt.ArrowCursor
                         onHoveredChanged: root.hovered = hovered ? modelData.tip : ""
                     }
-                    TapHandler { id: stepTap; gesturePolicy: TapHandler.WithinBounds; onTapped: timeline.step(modelData.d) }
+                    TapHandler { id: stepTap; onTapped: timeline.step(modelData.d) }
                 }
             }
         }

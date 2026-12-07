@@ -2,11 +2,13 @@
 # Copyright (c) 2026 OficineRobotica
 """What a Part Design feature did, drawn over the model (feature timeline).
 
-The faces a feature made are the faces of its shape that its base
-feature's shape doesn't have.  Both shapes are already in the document,
-so nothing is recomputed: a face is recognised by its kind of surface,
-its area and its centre, which survive the copies and refinements Part
-Design makes of unchanged faces.  The faces are drawn in the accent
+The faces a feature made are the faces of its shape that lie on a
+surface its base feature's shape doesn't have.  Both shapes are already
+in the document, so nothing is recomputed.  A face is recognised by its
+surface (a plane by its normal and distance, a cylinder by its axis and
+radius...), not by its outline: a face that a chamfer or a hole only
+trims keeps its surface and is not one of the faces the feature made.
+Faces on other kinds of surface are recognised by area and centre.  The faces are drawn in the accent
 colour, with the profile sketch of the feature (Pad, Pocket...) as
 lines, in an SoAnnotation at the end of the frame: unpickable, out of
 the shadow and ambient occlusion passes, depth-tested against the model.
@@ -16,18 +18,58 @@ from __future__ import annotations
 
 from typing import Any
 
-ROUNDING = 4            #: decimals of area and centre that identify a face
+ROUNDING = 4            #: decimals of the numbers that identify a surface
 TOLERANCE_SHARE = 300   #: tessellation tolerance = shape size / this
 FACE_ALPHA = 0.45       #: opacity of the faces
 LINE_WIDTH = 3.0        #: px of the profile sketch
 NODE_NAME = 'ShowRoomFeatureHint'
 
 
-def _face_key(face: Any) -> tuple:
+def _r(*values: float) -> tuple:
+    return tuple(round(v, ROUNDING) for v in values)
+
+
+def _point(p: Any) -> tuple:
+    return _r(p.x, p.y, p.z)
+
+
+def _direction(d: Any) -> tuple:
+    """A direction and its opposite give the same key."""
+    v = (d.x, d.y, d.z)
+    first = next((c for c in v if abs(c) > 10 ** -ROUNDING), 1.0)
+    return _r(*(c if first > 0 else -c for c in v))
+
+
+def _on_axis(point: Any, axis: tuple) -> tuple:
+    """The foot of ``axis`` (through ``point``) nearest the origin."""
+    along = point.x * axis[0] + point.y * axis[1] + point.z * axis[2]
+    return _r(point.x - along * axis[0], point.y - along * axis[1],
+              point.z - along * axis[2])
+
+
+def surface_key(face: Any) -> tuple:
+    """What identifies the surface ``face`` lies on (not its outline)."""
+    surface = face.Surface
+    kind = surface.__class__.__name__
+    if kind == 'Plane':
+        normal = _direction(surface.Axis)
+        p = surface.Position
+        return (kind, normal, _r(p.x * normal[0] + p.y * normal[1]
+                                 + p.z * normal[2]))
+    if kind == 'Cylinder':
+        axis = _direction(surface.Axis)
+        return (kind, axis, _on_axis(surface.Center, axis),
+                _r(surface.Radius))
+    if kind == 'Cone':
+        return (kind, _direction(surface.Axis), _point(surface.Apex),
+                _r(abs(surface.SemiAngle)))
+    if kind == 'Sphere':
+        return (kind, _point(surface.Center), _r(surface.Radius))
+    if kind == 'Toroid':
+        return (kind, _direction(surface.Axis), _point(surface.Center),
+                _r(surface.MajorRadius, surface.MinorRadius))
     centre = face.CenterOfMass
-    return (face.Surface.__class__.__name__, round(face.Area, ROUNDING),
-            round(centre.x, ROUNDING), round(centre.y, ROUNDING),
-            round(centre.z, ROUNDING))
+    return (kind, _r(face.Area), _point(centre))
 
 
 def new_faces(obj: Any) -> list[Any]:
@@ -38,8 +80,8 @@ def new_faces(obj: Any) -> list[Any]:
     base = getattr(obj, 'BaseFeature', None)
     old = set()
     if base is not None and not base.Shape.isNull():
-        old = {_face_key(f) for f in base.Shape.Faces}
-    return [f for f in shape.Faces if _face_key(f) not in old]
+        old = {surface_key(f) for f in base.Shape.Faces}
+    return [f for f in shape.Faces if surface_key(f) not in old]
 
 
 def profile(obj: Any) -> Any:

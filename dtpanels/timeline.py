@@ -78,15 +78,43 @@ def kind_of(obj: Any) -> str:
 
 
 SUBTRACTIVE = ('Pocket', 'Groove', 'Hole')
+VOLUME_TOLERANCE = 1e-6     #: mm³ a dress-up must add or remove to count
+_volume_change: dict[tuple, str] = {}   # dress-ups already measured
+
+
+def _changed_volume(obj: Any) -> str:
+    """'add' or 'sub': what a dress-up (fillet, chamfer...) did to the volume.
+
+    The same dress-up adds on an inside edge and removes on an outside
+    one: the two volumes tell.  Measured once per shape."""
+    base = getattr(obj, 'BaseFeature', None)
+    shape = obj.Shape
+    if base is None or shape.isNull() or base.Shape.isNull():
+        return ''
+    key = (obj.Document.Name, obj.Name, shape.hashCode(),
+           base.Shape.hashCode())
+    if key not in _volume_change:
+        if len(_volume_change) > 500:
+            _volume_change.clear()
+        change = shape.Volume - base.Shape.Volume
+        _volume_change[key] = '' if abs(change) < VOLUME_TOLERANCE \
+            else 'add' if change > 0 else 'sub'
+    return _volume_change[key]
 
 
 def operation_of(obj: Any) -> str:
     """'add' or 'sub' for a feature that adds or removes material, else ''."""
-    op = getattr(obj, 'Operation', None)        # FreeCAD 26.3 and later
-    if isinstance(op, str) and hasattr(obj, 'AddSubShape'):
-        return 'add' if op == 'Union' else 'sub'
+    if obj.isDerivedFrom('PartDesign::DressUp'):
+        return _changed_volume(obj)
+    if obj.isDerivedFrom('PartDesign::Transformed'):     # patterns, mirror
+        originals = [o for o in getattr(obj, 'Originals', [])
+                     if o is not obj]
+        return operation_of(originals[0]) if originals else ''
     if not hasattr(obj, 'AddSubShape'):
         return ''
+    op = getattr(obj, 'Operation', None)        # FreeCAD 26.3 and later
+    if isinstance(op, str):
+        return 'add' if op == 'Union' else 'sub'
     name = obj.TypeId.replace(DATUM_PREFIX, '')
     return 'sub' if name in SUBTRACTIVE or name.startswith('Subtractive') \
         else 'add'
@@ -375,8 +403,6 @@ class _Manager:
         quick.setAttribute(QtCore.Qt.WA_TranslucentBackground, True)
         quick.setClearColor(QtCore.Qt.transparent)
         quick.setResizeMode(QtQuickWidgets.QQuickWidget.SizeRootObjectToView)
-        # a right click on the bar must not open the 3D view's menu too
-        quick.setContextMenuPolicy(QtCore.Qt.PreventContextMenu)
         quick.rootContext().setContextProperty('timeline', bridge)
         quick.setSource(QtCore.QUrl.fromLocalFile(
             os.path.join(QML, 'FeatureTimeline.qml')))
