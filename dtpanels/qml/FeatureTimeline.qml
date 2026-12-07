@@ -152,22 +152,6 @@ Item {
                     source: model.icon
                     opacity: cell.rolledBack || model.suppressed ? 0.3 : 1.0
                 }
-                // adds (+) or removes (-) material
-                Rectangle {
-                    visible: model.op !== ""
-                    anchors.right: parent.right; anchors.top: parent.top
-                    anchors.margins: 1
-                    width: Math.round(10 * s); height: width; radius: width / 2
-                    color: model.op === "add" ? th.ok : th.bad
-                    opacity: cell.rolledBack || model.suppressed ? 0.45 : 1.0
-                    Text {
-                        anchors.centerIn: parent
-                        anchors.verticalCenterOffset: -1
-                        text: model.op === "add" ? "+" : "−"
-                        color: "white"
-                        font.pixelSize: Math.round(10 * s); font.bold: true
-                    }
-                }
                 // suppressed: crossed out
                 Rectangle {
                     visible: model.suppressed
