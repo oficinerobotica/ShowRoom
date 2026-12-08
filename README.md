@@ -209,10 +209,11 @@ with OK. The object gets these properties:
 Faces with their own texture are kept in the *Texture faces* group of properties.
 
 Shiny materials (metals, glass, glossy plastic) set the `Reflection` property (0 to 100 %): the
-part reflects a studio around it, a bright ceiling, a soft horizon and a dark floor, blurred on
-rough materials. Reflections show in *Shaded* and *Flat Lines*, on whole bodies (not on single
-faces) and not on the image of a texture; they stay out of the shadows and the ambient
-occlusion.
+part reflects a room around it, blurred on rough materials. The room is chosen in Settings >
+Reflections: *Studio* (a bright ceiling, a soft horizon and a dark floor), *Showroom*, *Loft*,
+*Sky*, or *Your image*, a panorama of your own (a Radiance `.hdr` or an equirectangular `.jpg` /
+`.png`). Reflections show in *Shaded* and *Flat Lines*, on whole bodies (not on single faces) and
+not on the image of a texture; they stay out of the shadows and the ambient occlusion.
 
 The image is laid with a box projection: every face takes it from the axis it faces most, at
 real size, with no unwrapping. That suits materials; on round shapes a seam shows where the
@@ -344,7 +345,9 @@ leaves them as they were.
   scene* copies them from the active document, *Factory defaults* puts them back.
 * **3D view**: floating light panel, gizmos on new lights, gizmo size, snapping of the spot
   target to surfaces.
-* **Panels and textures**: text size, QML or widget panels, a fixed texture tile size.
+* **Panels and textures**: text size, QML or widget panels, a fixed texture tile size, the
+  feature timeline (width, icon size, pin).
+* **Reflections**: the room that shiny parts reflect, or your own panorama.
 * **Maintenance**: the Display Tools warning, *Export settings…*, *Reset all*.
 
 ## Coming from Display Tools

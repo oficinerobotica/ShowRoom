@@ -1,5 +1,33 @@
 # Changelog
 
+## ShowRoom 1.5.0
+
+New
+- Feature timeline: the mouse resting on a feature draws the faces it made over the model, in
+  green where it adds material and in red where it removes it, faint through the model and
+  stronger where they are in sight, with its profile sketch as lines. Nothing is recomputed.
+- Feature timeline: first / back / forward / end buttons move the Tip; the line under the
+  features is coloured up to the Tip and the features after it are faded.
+- Feature timeline: the sketches a feature uses sit under it. A small number on the top edge of
+  the feature opens them in a box above the bar; a click outside closes it.
+- Feature timeline: a pin, as on the floating panel. Not pinned, the bar slides out when the
+  mouse leaves it and leaves a small tab with the Body's name that brings it back.
+- Reflections: the room shiny parts reflect can be chosen in Settings > Reflections: Studio,
+  Showroom, Loft, Sky, or your own panorama (a Radiance .hdr or an equirectangular .jpg/.png).
+
+Changed
+- Feature timeline: a compact look. The bar is lower and only as wide as its features need, with
+  no frame around each feature; the Body's icon, name and number of features on the left; a
+  long Body scrolls with a thin scroll bar and faded ends. Icon sizes are 24 / 30 / 38 px.
+- Feature timeline: the bar slides in and out, and hides while its 3D view is not the tab in
+  front (Start page, other documents).
+- Reflections with the orthographic camera: a flat face shows the room sliding across it instead
+  of one flat colour.
+
+Fixed
+- Feature timeline: a right click on the bar also opened the menu of the 3D view.
+- Feature timeline: the bar stayed on screen over the Start page.
+
 ## ShowRoom 1.4.1
 
 New
