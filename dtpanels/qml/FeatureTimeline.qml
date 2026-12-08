@@ -120,6 +120,7 @@ Item {
     Connections {
         target: timeline
         function onChanged() { root.sync() }
+        function onCloseGroup() { root.openName = ""; root.findOpen() }
     }
     Component.onCompleted: sync()
 
@@ -237,45 +238,74 @@ Item {
                     acceptedButtons: Qt.RightButton
                     onTapped: { timeline.select(model.feature); timeline.menu(model.feature) }
                 }
-                // the sketches this feature uses: a click opens them above the bar
-                Rectangle {
-                    visible: model.count > 0
-                    property bool isOpen: root.openRow === index
-                    width: Math.max(Math.round(14 * s), countText.implicitWidth + Math.round(6 * s))
-                    height: Math.round(14 * s); radius: height / 2
-                    anchors.right: parent.right; anchors.rightMargin: 1
-                    anchors.top: parent.top; anchors.topMargin: 1
-                    z: 3
-                    color: isOpen ? th.accent : (badge.hovered ? th.card : Qt.color(th.window))
-                    border.width: 1; border.color: isOpen ? th.accent : th.muted
-                    Text {
-                        id: countText
-                        anchors.centerIn: parent
-                        text: model.count
-                        color: parent.isOpen ? th.accentText : th.text
-                        font.pixelSize: Math.round(9 * s); font.family: th.family; font.bold: true
-                    }
-                    HoverHandler {
-                        id: badge
-                        cursorShape: Qt.PointingHandCursor
-                        onHoveredChanged: {
-                            if (hovered) root.hovered = model.count === 1 ? "1 sketch: click to show it" : model.count + " sketches: click to show them"
-                            else if (root.hovered.indexOf("sketch") > 0) root.hovered = ""
-                        }
-                    }
-                    TapHandler {       // the tap is the counter's alone: the feature is not selected
-                        acceptedButtons: Qt.LeftButton
-                        gesturePolicy: TapHandler.WithinBounds
-                        grabPermissions: PointerHandler.CanTakeOverFromAnything
-                        onTapped: root.toggleGroup(index)
-                    }
-                }
             }
 
             WheelHandler {
                 onWheel: function(event) {
                     var d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
                     root.scrollTo(list.contentX - d)
+                }
+            }
+        }
+
+        // the sketches a feature uses: a counter on the top edge of its tile, a click
+        // opens them above the bar (drawn here, not in the list, which clips)
+        Repeater {
+            model: features
+            Rectangle {
+                property bool isOpen: root.openRow === index
+                property real centre: list.x + index * root.pitch - list.contentX + root.tile / 2
+                visible: model.count > 0 && centre >= list.x && centre <= list.x + list.width
+                width: arrow.width + countText.implicitWidth + Math.round(9 * s)
+                height: Math.round(11 * s); radius: height / 2
+                x: centre - width / 2
+                y: list.y - Math.round(7 * s)
+                z: 6
+                color: isOpen ? th.accent : (badge.hovered ? th.card : Qt.color(th.window))
+                border.width: 1; border.color: isOpen ? th.accent : th.muted
+                // a small arrow: up opens the sketches above, down closes them
+                Canvas {
+                    id: arrow
+                    property bool down: parent.isOpen
+                    property color ink: parent.isOpen ? th.accentText : th.text
+                    onDownChanged: requestPaint()
+                    onInkChanged: requestPaint()
+                    width: Math.round(6 * s); height: Math.round(4 * s)
+                    x: Math.round(3 * s)
+                    anchors.verticalCenter: parent.verticalCenter
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.strokeStyle = ink
+                        ctx.lineWidth = Math.max(1, 1.3 * s)
+                        ctx.beginPath()
+                        if (down) { ctx.moveTo(0.5, 0.5); ctx.lineTo(width / 2, height - 0.5); ctx.lineTo(width - 0.5, 0.5) }
+                        else { ctx.moveTo(0.5, height - 0.5); ctx.lineTo(width / 2, 0.5); ctx.lineTo(width - 0.5, height - 0.5) }
+                        ctx.stroke()
+                    }
+                }
+                Text {
+                    id: countText
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: arrow.x + arrow.width + Math.round(2 * s)
+                    text: model.count
+                    color: parent.isOpen ? th.accentText : th.text
+                    font.pixelSize: Math.round(9 * s); font.family: th.family; font.bold: true
+                }
+                HoverHandler {
+                    id: badge
+                    cursorShape: Qt.PointingHandCursor
+                    onHoveredChanged: {
+                        if (hovered) root.hovered = parent.isOpen ? "Click to hide the sketches"
+                            : (model.count === 1 ? "1 sketch: click to show it" : model.count + " sketches: click to show them")
+                        else if (root.hovered.indexOf("sketch") > 0) root.hovered = ""
+                    }
+                }
+                TapHandler {       // the tap is the counter's alone: the feature is not selected
+                    acceptedButtons: Qt.LeftButton
+                    gesturePolicy: TapHandler.WithinBounds
+                    grabPermissions: PointerHandler.CanTakeOverFromAnything
+                    onTapped: root.toggleGroup(index)
                 }
             }
         }

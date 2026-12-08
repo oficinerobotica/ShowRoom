@@ -316,11 +316,14 @@ class TimelineBridge(QtCore.QObject):
             target = len(features(self.manager.body)) if self.manager.body else 0
         self.manager.later(lambda: self.manager.roll_to(target))
 
+    closeGroup = QtCore.Signal()    #: a click outside the bar closes the group
+
     @QtCore.Slot(int)
     def setAbove(self, height: int) -> None:  # noqa: D102,N802
         """Room above the bar for an open group of sketches (px)."""
         if self.manager.above != int(height):
             self.manager.above = int(height)
+            self.manager.watch_clicks(self.manager.above > 0)
             self.manager.place()
 
     @QtCore.Slot(int)
@@ -364,6 +367,28 @@ def _bar_widget(QtQuickWidgets: Any) -> type:  # noqa: N803
             event.accept()
 
     return TimelineWidget
+
+
+class _OutsideClick(QtCore.QObject):
+    """While a group of sketches is open: a click anywhere but on the bar
+    closes it (the click still does what it does)."""
+
+    def __init__(self, manager: _Manager) -> None:
+        super().__init__()
+        self.manager = manager
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:  # noqa: N802,D102
+        if event.type() == QtCore.QEvent.MouseButtonPress:
+            quick, bridge = self.manager.quick, self.manager.bridge
+            if quick is not None and bridge is not None:
+                try:
+                    pos = event.globalPosition().toPoint()
+                except AttributeError:          # Qt 5
+                    pos = event.globalPos()
+                if not quick.rect().contains(quick.mapFromGlobal(pos)):
+                    # later: closing removes this very filter
+                    self.manager.later(bridge.closeGroup.emit)
+        return False
 
 
 def _retire(quick: Any) -> None:
@@ -413,6 +438,7 @@ class _Manager:
         self.hint_timer.setInterval(HINT_DELAY_MS)
         self.hint_timer.timeout.connect(self._show_hint)
         self.above = 0          # px over the bar: an open group of sketches
+        self.click_filter: _OutsideClick | None = None
         self.timer = QtCore.QTimer()
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self._watch)
@@ -657,8 +683,21 @@ class _Manager:
         quick, self.quick, self.bridge, self.host = self.quick, None, None, None
         self.shown = None
         self.above = 0
+        self.watch_clicks(False)
         if quick is not None:
             _retire(quick)
+
+    def watch_clicks(self, on: bool) -> None:
+        """Watch the clicks of the whole application (on) or stop."""
+        _, _, QtWidgets = _qt()
+        app = QtWidgets.QApplication.instance()
+        if on and self.click_filter is None:
+            self.click_filter = _OutsideClick(self)
+            app.installEventFilter(self.click_filter)
+        elif not on and self.click_filter is not None:
+            app.removeEventFilter(self.click_filter)
+            self.click_filter.deleteLater()     # it may be running now
+            self.click_filter = None
 
     def place(self) -> None:
         """Centre the bar at the bottom of the view.
