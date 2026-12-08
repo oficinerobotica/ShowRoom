@@ -40,6 +40,8 @@ DEFAULTS = {
     'TimelinePinned': True,
     'QmlProperties': True, 'SectionStyle': 'Flat', 'UserTextureDir': '',
     'DefGridStyle': 'Grid', 'TableRows': True,
+    # reflections of shiny parts
+    'ReflectionEnvironment': 'Studio', 'ReflectionImage': '',
     # SpaceMouse (the toolbar toggle and these share their parameter)
     'SpaceMouseOrbitSelection': False, 'SpaceMouseCenterSelection': True,
     'SpaceMouseLockPan': True, 'SpaceMouseSketchNoRotation': False,

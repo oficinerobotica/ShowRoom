@@ -1678,7 +1678,7 @@ class SettingsModel(Model):
         return param(name, label, kind, section, get, put, **extra)
 
     def params(self):
-        from SceneFX import navigation
+        from SceneFX import environment_map, navigation
         from dtpanels.floating import EASINGS
         P = self._p
         unit = dict(min=0, max=1, step=0.05, hardMin=0, hardMax=1)
@@ -1766,6 +1766,13 @@ class SettingsModel(Model):
             P('UserTextureDir', 'Your texture folder', 'text', 'Textures', button='Choose…',
               action='browse:UserTextureDir',
               tip='Its images (jpg, png, webp...) appear in the texture gallery after the bundled ones'),
+            P('ReflectionEnvironment', 'Reflected room', 'enum', 'Reflections',
+              options=list(environment_map.ENVIRONMENTS),
+              tip='What metals, glass and glossy parts reflect. Your image: the panorama below'),
+            P('ReflectionImage', 'Your image', 'text', 'Reflections', button='Choose…',
+              action='browse:ReflectionImage',
+              tip='An HDRI (.hdr) or a panoramic photo (.jpg, .png) twice as wide as it is '
+                  'high; choosing one sets the reflected room to Your image'),
             P('WarnDisplayTools', 'Warn when Display Tools is installed', 'bool', 'Maintenance'),
         ]
 
@@ -1791,6 +1798,18 @@ class SettingsModel(Model):
                 FreeCADGui.getMainWindow(), 'Your texture folder', self.values.get(name) or os.path.expanduser('~'))
             if folder:
                 self.values[name] = folder
+        elif name == 'ReflectionImage':
+            import FreeCADGui
+            from PySide import QtWidgets
+            from SceneFX import environment_map
+            current = self.values.get(name) or ''
+            path = QtWidgets.QFileDialog.getOpenFileName(
+                FreeCADGui.getMainWindow(), 'Your reflected image',
+                os.path.dirname(current) or os.path.expanduser('~'),
+                environment_map.IMAGE_FILTER)[0]
+            if path:
+                self.values[name] = path
+                self.values['ReflectionEnvironment'] = 'Your image'
         return None
 
     def trigger(self, name):
@@ -1844,6 +1863,11 @@ class SettingsModel(Model):
             timeline.apply_prefs()
         except Exception as error:
             App.Console.PrintWarning("ShowRoom: feature timeline: %s\n" % error)
+        try:
+            from SceneFX import reflections
+            reflections.apply_prefs()
+        except Exception as error:
+            App.Console.PrintWarning("ShowRoom: reflections: %s\n" % error)
         try:
             from SpaceNav import orbit_selection, sketch_lock, spacenav_commands
             orbit_selection.apply_prefs()

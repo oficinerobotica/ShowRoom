@@ -20,7 +20,11 @@ studio did not follow the normals of the faces.
 
 The room is in eye space: it turns with the camera, like the light of a
 studio that follows the photographer.  Rough surfaces (a low shininess)
-reflect a blurred copy of the room.
+reflect a blurred copy of the room.  Which room (Studio, Showroom, Loft,
+Sky or a panorama of the user's) is a ShowRoom setting
+(``ReflectionEnvironment``, ``ReflectionImage``).  With an orthographic
+camera the faces are seen as from a near eye, so that a flat face shows
+the room sliding across it and not one flat colour.
 
 The copy is see-through (it blends), and is kept out of the shadow maps
 and the ambient occlusion pass (``view_utils.add_overlay``): its shader
@@ -31,6 +35,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import FreeCAD
+import numpy as np
 from pivy import coin
 
 from Utils import view_utils
@@ -48,7 +53,11 @@ varying vec3 vV;
 void main() {
     vN = gl_NormalMatrix * gl_Normal;
     vec4 p = gl_ModelViewMatrix * gl_Vertex;
-    vV = gl_ProjectionMatrix[3][3] > 0.5 ? vec3(0.0, 0.0, -1.0) : p.xyz;
+    // an orthographic camera looks the same way everywhere: a flat face
+    // would reflect one colour.  Seen from an eye twice as far as the view
+    // is high instead, the room slides over it as in a perspective view.
+    vV = gl_ProjectionMatrix[3][3] > 0.5
+        ? vec3(p.xy, -2.0 / gl_ProjectionMatrix[1][1]) : p.xyz;
     gl_Position = ftransform();
 }
 """
@@ -71,7 +80,7 @@ void main() {
 }
 """
 
-_cubes: dict = {}               # blurred -> SoTextureCubeMap (shared, kept)
+_cubes: dict = {}       # (room, blurred) -> SoTextureCubeMap (shared, kept)
 _pending: set = set()
 _reflective_docs: set = set()
 _timer = None
@@ -106,24 +115,62 @@ def set_strength(obj: Any, percent: float) -> None:
 
 
 # --------------------------------------------------------------------- studio
+def environment() -> tuple:
+    """(name, image path) of the room chosen in the ShowRoom settings."""
+    from SceneFX import environment_map
+    from Utils import prefs
+    name = prefs.get('ReflectionEnvironment')
+    if name not in environment_map.ENVIRONMENTS:
+        name = environment_map.DEFAULT
+    image = prefs.get('ReflectionImage') if name == 'Your image' else ''
+    return name, image
+
+
+def _pictures(room: tuple) -> tuple:
+    """(sharp, blurred) faces of ``room``; Studio if the image fails."""
+    from SceneFX import environment_map
+    name, image = room
+    if name == 'Your image':
+        try:
+            return environment_map.image_faces(image)
+        except Exception as error:
+            FreeCAD.Console.PrintWarning(
+                'ShowRoom: reflected image %r not used (%s); the studio is '
+                'reflected instead\n' % (image, error))
+            name = environment_map.DEFAULT
+    return (environment_map.faces(False, environment=name),
+            environment_map.faces(True, environment=name))
+
+
 def _cube(blurred: bool) -> Any:
-    cube = _cubes.get(blurred)
+    room = environment()
+    cube = _cubes.get((room, blurred))
     if cube is None:
-        from SceneFX import environment_map
-        cube = coin.SoTextureCubeMap()
-        cube.ref()
-        cube.model = coin.SoTextureCubeMap.REPLACE
-        pictures = environment_map.faces(blurred)
-        for field, face in (('imagePosX', '+x'), ('imageNegX', '-x'),
-                            ('imagePosY', '+y'), ('imageNegY', '-y'),
-                            ('imagePosZ', '+z'), ('imageNegZ', '-z')):
-            picture = pictures[face]
-            height, width = picture.shape[:2]
-            # Coin's images start at the bottom row
-            getattr(cube, field).setValue(coin.SbVec2s(width, height), 3,
-                                          picture[::-1].tobytes())
-        _cubes[blurred] = cube
+        for picture_blurred, pictures in zip((False, True), _pictures(room)):
+            made = coin.SoTextureCubeMap()
+            made.ref()
+            made.model = coin.SoTextureCubeMap.REPLACE
+            for field, face in (('imagePosX', '+x'), ('imageNegX', '-x'),
+                                ('imagePosY', '+y'), ('imageNegY', '-y'),
+                                ('imagePosZ', '+z'), ('imageNegZ', '-z')):
+                picture = np.ascontiguousarray(pictures[face][::-1])
+                height, width = picture.shape[:2]
+                # Coin's images start at the bottom row
+                getattr(made, field).setValue(coin.SbVec2s(width, height),
+                                              3, picture.tobytes())
+            _cubes[(room, picture_blurred)] = made
+        cube = _cubes[(room, blurred)]
     return cube
+
+
+def apply_prefs() -> None:
+    """Show the room chosen in the settings in every open document."""
+    room = environment()
+    for key in [key for key in _cubes if key[0] != room]:
+        # the copies still hold the old cube until they are synced again
+        _cubes.pop(key).unref()
+    for doc in FreeCAD.listDocuments().values():
+        schedule(doc)
 
 
 def _look(source: Any) -> tuple:
