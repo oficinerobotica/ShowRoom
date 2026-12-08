@@ -319,10 +319,14 @@ widget panels.
 
 *Feature timeline* (button in the settings toolbar, off by default) shows the features of the
 Part Design Body along the bottom of the 3D view, in order, like the timeline of other CAD
-programs. Click a feature to select it, double click to edit it. Drag the Tip marker to roll
-the model back to a feature; right click for Edit, Roll to here, Suppress and Roll to the end.
-The bar follows the active Body, or the Body of the selection. Its width (drag its edges) and
-icon size are kept in Settings > Panels.
+programs. Click a feature to select it, double click to edit it; the mouse over a feature
+highlights the faces it made. The line is coloured up to the Tip: drag the Tip marker, or use
+the first / back / forward / end buttons, to roll the model back; right click for Edit, Roll to
+here, Suppress and Roll to the end. The sketches a feature uses sit under it: the small number on
+its top edge opens them. The bar is as wide as its features need and scrolls past the width you
+give it (drag its edges); the wheel scrolls it too. With the pin off it hides when the mouse
+leaves it, and a small tab with the Body's name brings it back. The bar follows the active Body,
+or the Body of the selection. Width, icon size and pin are kept in Settings > Panels.
 
 ### ShowRoom settings
 

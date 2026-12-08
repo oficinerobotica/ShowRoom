@@ -10,18 +10,22 @@ sketch no feature uses stays in the row.  A click selects a
 feature, a double click edits it, the right button opens a menu (edit,
 roll to here, suppress), and the mouse resting on a tile draws what that
 feature made (``feature_hint.py``).  The marker after the Tip can be
-dragged, and the two buttons on the right step it: the model rolls back
-to the last solid feature before it (``Body.Tip``, as Part Design's
-"Set tip").  Features after the Tip are drawn faded, suppressed ones
-crossed out, failed ones underlined in red.
+dragged, and the buttons on the right move it to the first solid feature,
+one back, one forward or to the end: the model rolls back to the last
+solid feature before it (``Body.Tip``, as Part Design's "Set tip").  The
+line under the features is coloured up to the Tip; features after it are
+drawn faded, suppressed ones crossed out, failed ones with a red dot.
 
 The bar follows the active Body, or the Body of the selection, and keeps
 the last one while nothing points elsewhere; the Body is folded in the
 tree, since the bar shows its history.  It slides in and out (as long as
 the floating panel's animation, ``PanelAnimMs``) and goes at once when
-another tab, such as the Start page, covers its 3D view.  It stays
-centred at the bottom of the view; its edges set its width (preference
-``TimelineWidth``), ``TimelineIcons`` the size of the tiles.
+another tab, such as the Start page, covers its 3D view; not pinned, it
+hides when the mouse leaves and leaves a small tab with the Body's name,
+which brings it back.  It stays centred at the bottom of the view, as wide
+as its features need up to the width its edges were dragged to
+(preference ``TimelineWidth``), and scrolls past that; ``TimelineIcons``
+sets the size of the tiles.
 
 A light timer compares a small signature of the Body with what is drawn:
 no document observer, since a GUI document observer crashed FreeCAD when
@@ -46,9 +50,10 @@ HINT_DELAY_MS = 120  #: the mouse rests this long on a tile before its hint
 HINT_CACHE = 40     #: hints kept ready (features hovered recently)
 TREE_SYNC_MS = 250  #: the tree opens to show a selection a moment later
 MARGIN = 14         #: px between the bar and the edges of the 3D view
-ICON_TILES = {'Small': 22, 'Medium': 28, 'Large': 36}  #: px of a feature tile
-FRAME = 22          #: px of the bar around a tile (padding, scroll bar, shadow)
-DEFAULT_WIDTH = 640  #: px of the bar until it is resized
+ICON_TILES = {'Small': 24, 'Medium': 30, 'Large': 38}  #: px of a feature tile
+FRAME = 16          #: px of the bar around a tile (padding, counters, shadow)
+DEFAULT_WIDTH = 760  #: px the bar may take until it is resized
+PILL_HEIGHT = 30    #: px of the tab left by a hidden bar (with its shadow)
 MIN_WIDTH = 220
 TIP_TYPE = 'PartDesign::Feature'
 SKETCH_TYPES = ('Sketcher::SketchObject',)
@@ -204,6 +209,7 @@ class TimelineBridge(QtCore.QObject):
     changed = QtCore.Signal()
     showingChanged = QtCore.Signal()
     pinnedChanged = QtCore.Signal()
+    pillChanged = QtCore.Signal()
 
     def __init__(self, manager: _Manager) -> None:
         super().__init__()
@@ -212,12 +218,14 @@ class TimelineBridge(QtCore.QObject):
         self._theme = make_theme()
         self._items: list[dict] = []
         self._title = ''
+        self._body_icon = ''
         self._tip = -1
         self._row: list[int] = []       # feature index of each tile of the row
         from Utils import prefs
         self._tile = ICON_TILES.get(prefs.get('TimelineIcons'), ICON_TILES['Medium'])
         self._anim_ms = max(0, min(prefs.get('PanelAnimMs'), MAX_ANIM_MS))
         self._showing = False
+        self._pill = False
 
     @property
     def showing(self) -> bool:
@@ -229,6 +237,17 @@ class TimelineBridge(QtCore.QObject):
         if on != self._showing:
             self._showing = on
             self.showingChanged.emit()
+
+    @property
+    def pill_shown(self) -> bool:
+        """True while the bar is hidden and only its tab is left."""
+        return self._pill
+
+    def set_pill(self, on: bool) -> None:
+        """Show (True) or remove the tab a hidden bar leaves."""
+        if on != self._pill:
+            self._pill = on
+            self.pillChanged.emit()
 
     def show_body(self, body: Any, selected: set[str]) -> None:
         """Rebuild the list of items for ``body``."""
@@ -253,6 +272,7 @@ class TimelineBridge(QtCore.QObject):
             entry['count'] = len(entry['sketches'])
             self._items.append(entry)
         self._title = body.Label
+        self._body_icon = _url(_icon_file(body))
         self.changed.emit()
 
     theme = QtCore.Property('QVariantMap', lambda self: self._theme,
@@ -260,6 +280,8 @@ class TimelineBridge(QtCore.QObject):
     items = QtCore.Property('QVariantList', lambda self: self._items,
                             notify=changed)
     title = QtCore.Property(str, lambda self: self._title, notify=changed)
+    bodyIcon = QtCore.Property(str, lambda self: self._body_icon,
+                               notify=changed)
     tip = QtCore.Property(int, lambda self: self._tip, notify=changed)
     tile = QtCore.Property(int, lambda self: self._tile, constant=True)
     animMs = QtCore.Property(int, lambda self: self._anim_ms, constant=True)
@@ -269,6 +291,7 @@ class TimelineBridge(QtCore.QObject):
                              notify=pinnedChanged)
     pinIcon = QtCore.Property(str, lambda self: self._pin_icon(),
                               notify=pinnedChanged)
+    pill = QtCore.Property(bool, lambda self: self._pill, notify=pillChanged)
 
     def _pin_icon(self) -> str:
         import base64
@@ -304,8 +327,9 @@ class TimelineBridge(QtCore.QObject):
     @QtCore.Slot()
     def keepWidth(self) -> None:  # noqa: D102,N802
         from Utils import prefs
-        if self.manager.quick is not None:
-            prefs.set('TimelineWidth', self.manager.quick.width())
+        if self.manager.quick is not None:     # the width asked for: the
+            prefs.set('TimelineWidth',          # bar may show it narrower
+                      self.manager.width or self.manager.quick.width())
 
     @QtCore.Slot(int)
     def rollTo(self, slot: int) -> None:  # noqa: D102,N802
@@ -325,6 +349,14 @@ class TimelineBridge(QtCore.QObject):
             self.manager.above = int(height)
             self.manager.watch_clicks(self.manager.above > 0)
             self.manager.place()
+
+    @QtCore.Slot(int, int)
+    def setSizes(self, natural: int, pill: int) -> None:
+        """The width that shows every feature, the width of the tab (px)."""
+        manager = self.manager
+        if (manager.natural, manager.pill_width) != (int(natural), int(pill)):
+            manager.natural, manager.pill_width = int(natural), int(pill)
+            manager.later(manager.place)
 
     @QtCore.Slot(int)
     def step(self, direction: int) -> None:  # noqa: D102
@@ -421,6 +453,9 @@ class _Manager:
         self.collapsed: tuple | None = None    # the Body last collapsed
         self.was_selected = False
         self.width = 0          # px asked by dragging an edge, 0: preference
+        self.natural = 0        # px that show every feature (QML says)
+        self.pill_width = 0     # px of the tab a hidden bar leaves
+        self.bar_span: tuple[int, int] | None = None   # where the bar was
         self.mdi: Any = None
         self.body_key: tuple | None = None
         from Utils import prefs
@@ -536,7 +571,10 @@ class _Manager:
             new_body = True
         if new_body and not self.pinned:
             self._untuck()          # shows what it took up, then may hide
-        if not self.tucked:
+        if self.tucked:     # its tab: at once if the bar is not sliding out
+            if self.quick.isHidden() or self.bridge.pill_shown:
+                self._show_pill()
+        else:
             self._reveal()
         selected = {o.Name for o in Gui.Selection.getSelection()}
         body_selected = body.Name in selected
@@ -592,7 +630,8 @@ class _Manager:
 
     def _autohide(self) -> None:
         """Not pinned: hide the bar when the mouse stays away from it, and
-        bring it back when the mouse touches the bottom of the view under it."""
+        bring it back when the mouse comes to the tab it left, or touches
+        the bottom of the view under where it was."""
         if self.pinned or self.quick is None:
             return
         try:
@@ -600,9 +639,12 @@ class _Manager:
             host, bar = self.host, self.quick.geometry()
             pos = host.mapFromGlobal(QtGui.QCursor.pos())
             if self.tucked:
-                under = bar.left() - MARGIN <= pos.x() <= bar.right() + MARGIN
-                if under and host.height() - EDGE_PX <= pos.y() <= host.height() \
-                        and self._in_front(host):
+                left, right = self.bar_span or (bar.left(), bar.right())
+                under = left - MARGIN <= pos.x() <= right + MARGIN
+                edge = host.height() - EDGE_PX <= pos.y() <= host.height()
+                on_tab = self.quick.isVisible() and self.bridge.pill_shown \
+                    and bar.contains(pos)
+                if (on_tab or (under and edge)) and self._in_front(host):
                     self._untuck()
                 return
             if self.quick.isHidden():
@@ -616,15 +658,31 @@ class _Manager:
             self.outside_ms += CURSOR_MS
             if self.outside_ms >= HIDE_DELAY_MS:
                 self.tucked = True
+                self.bar_span = (bar.left(), bar.right())
+                self.bridge.closeGroup.emit()
                 self._conceal(animated=True)
         except RuntimeError:        # the view went away: the poll will see
             pass
 
     def _reveal(self) -> None:
+        if self.bridge.pill_shown:
+            self.bridge.set_pill(False)
+            self.place()
         if self.quick.isHidden():
             self.quick.show()
             self.quick.raise_()
         self.bridge.set_showing(True)
+
+    def _show_pill(self) -> None:
+        """The bar hid by itself: leave the tab that brings it back."""
+        if self.quick is None or self.bridge.showing:
+            return
+        if not self.bridge.pill_shown:
+            self.bridge.set_pill(True)
+            self.place()
+        if self.quick.isHidden():
+            self.quick.show()
+            self.quick.raise_()
 
     def _conceal(self, animated: bool) -> None:
         if self.quick is None:
@@ -638,8 +696,14 @@ class _Manager:
             self._hide_widget()
 
     def _hide_widget(self) -> None:
-        """Hide the bar once it has slid out (unless it came back)."""
-        if self.quick is not None and not self.bridge.showing:
+        """Once the bar has slid out (unless it came back): hide it, or
+        leave its tab if it hid by itself."""
+        if self.quick is None or self.bridge.showing:
+            return
+        if self.tucked and self.body is not None and self._in_front(self.host):
+            self._show_pill()
+        else:
+            self.bridge.set_pill(False)
             self.quick.hide()
 
     @staticmethod
@@ -708,6 +772,14 @@ class _Manager:
             return
         from Utils import prefs
         host, scale = self.host, self.bridge.theme.get('s', 1.0)
+        if self.bridge.pill_shown:      # only the tab of a hidden bar
+            width, height = max(self.pill_width, 40), int(PILL_HEIGHT * scale)
+            geometry = QtCore.QRect(host.width() // 2 - width // 2,
+                                    host.height() - height - MARGIN // 2,
+                                    width, height)
+            if self.quick.geometry() != geometry:
+                self.quick.setGeometry(geometry)
+            return
         bar = int((self.bridge.tile + FRAME) * scale)
         height = bar + self.above
         top = host.height() - height - MARGIN
@@ -725,8 +797,10 @@ class _Manager:
                 half = min(half, centre - panel.right() - MARGIN)
         wanted = self.width or prefs.get('TimelineWidth') \
             or int(DEFAULT_WIDTH * scale)
-        width = min(max(wanted, MIN_WIDTH), 2 * half)
-        width = max(width, bar)
+        width = max(wanted, MIN_WIDTH)
+        if self.natural > 0:            # no wider than its features need
+            width = min(width, self.natural)
+        width = max(min(width, 2 * half), bar)
         geometry = QtCore.QRect(centre - width // 2, top, width, height)
         if self.quick.geometry() != geometry:
             self.quick.setGeometry(geometry)
@@ -788,13 +862,19 @@ class _Manager:
         self._watch()
 
     def step(self, direction: int) -> None:
-        """Move the Tip to the previous (-1) or next (+1) solid feature."""
+        """Move the Tip to the previous (-1) or next (+1) solid feature,
+        to the first one (-2) or to the end (+2)."""
         if self.body is None:
             return
         items = features(self.body)
         solids = [i for i, o in enumerate(items) if kind_of(o) == 'solid']
         tip = tip_index(items, self.body.Tip)
-        if direction < 0:
+        if direction <= -2:
+            if solids:
+                self.roll_to(solids[0] + 1)
+        elif direction >= 2:
+            self.roll_to(len(items))
+        elif direction < 0:
             before = [i for i in solids if i < tip]
             if before:
                 self.roll_to(before[-1] + 1)

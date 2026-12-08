@@ -1729,8 +1729,8 @@ class SettingsModel(Model):
             P('TimelineIcons', 'Feature timeline icons', 'enum', 'Panels',
               options=['Small', 'Medium', 'Large']),
             P('TimelinePinned', 'Feature timeline always visible', 'bool', 'Panels',
-              tip='Off: it hides when the mouse leaves it and comes back when the mouse '
-                  'touches the bottom of the 3D view; same as the pin on the bar'),
+              tip='Off: it hides when the mouse leaves it and leaves a small tab with the '
+                  "Body's name that brings it back; same as the pin on the bar"),
             P('SectionStyle', 'Section style', 'enum', 'Panels', options=['Flat', 'Inset', 'Outset', 'Outline'],
               tip='How the sections of the ShowRoom panels look; panels opened afterwards use it'),
             P('QmlProperties', "ShowRoom's own Data / View editor (switches, sliders)", 'bool',
