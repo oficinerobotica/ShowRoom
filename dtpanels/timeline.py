@@ -3,7 +3,10 @@
 """Feature timeline of a Part Design Body, along the bottom of the 3D view.
 
 The features of the Body (``Body.Group``) in order, each with its tree
-icon, as in the timeline of other CAD programs.  A click selects a
+icon, as in the timeline of other CAD programs.  A sketch that a feature
+uses is not a tile of its own: the feature carries a small counter, and a
+click on it opens its sketches in a box above the bar (``groups``); a
+sketch no feature uses stays in the row.  A click selects a
 feature, a double click edits it, the right button opens a menu (edit,
 roll to here, suppress), and the mouse resting on a tile draws what that
 feature made (``feature_hint.py``).  The marker after the Tip can be
@@ -148,13 +151,42 @@ def tip_at(items: list[Any], slot: int) -> Any:
     return None
 
 
+def groups(items: list[Any]) -> dict[str, list[int]]:
+    """{feature name: indices of the sketches it uses} for ``items``.
+
+    A sketch belongs to the first feature after it that uses it (a
+    profile, a section, a spine...); a sketch no feature uses belongs to
+    none and stays in the row."""
+    out: dict[str, list[int]] = {}
+    taken: set[int] = set()
+    for obj in items:
+        if kind_of(obj) == 'sketch':
+            continue
+        used = {o.Name for o in getattr(obj, 'OutList', [])}
+        for i, other in enumerate(items):
+            if i not in taken and kind_of(other) == 'sketch' \
+                    and other.Name in used:
+                taken.add(i)
+                out.setdefault(obj.Name, []).append(i)
+    return out
+
+
+def rows(items: list[Any]) -> tuple[list[int], dict[str, list[int]]]:
+    """(indices of the tiles of the row, groups): the sketches of a group
+    are not in the row."""
+    grouped = groups(items)
+    inside = {i for members in grouped.values() for i in members}
+    return [i for i in range(len(items)) if i not in inside], grouped
+
+
 def signature(body: Any, selected: set[str]) -> tuple:
     """What the bar shows of ``body``: a change means a redraw."""
     items = features(body)
     return (body.Document.Name, body.Name, body.Label,
             getattr(body.Tip, 'Name', None),
             tuple((o.Name, o.Label, bool(getattr(o, 'Suppressed', False)),
-                   failed(o), o.Name in selected) for o in items))
+                   failed(o), o.Name in selected) for o in items),
+            tuple(sorted((k, tuple(v)) for k, v in groups(items).items())))
 
 
 # --------------------------------------------------------------- the bridge
@@ -181,6 +213,7 @@ class TimelineBridge(QtCore.QObject):
         self._items: list[dict] = []
         self._title = ''
         self._tip = -1
+        self._row: list[int] = []       # feature index of each tile of the row
         from Utils import prefs
         self._tile = ICON_TILES.get(prefs.get('TimelineIcons'), ICON_TILES['Medium'])
         self._anim_ms = max(0, min(prefs.get('PanelAnimMs'), MAX_ANIM_MS))
@@ -201,14 +234,24 @@ class TimelineBridge(QtCore.QObject):
         """Rebuild the list of items for ``body``."""
         from dtpanels.properties import _icon_file
         items = features(body)
-        self._tip = tip_index(items, body.Tip)
-        self._items = [dict(name=o.Name, label=o.Label, kind=kind_of(o),
-                            op=operation_of(o),
-                            icon=_url(_icon_file(o)),
-                            suppressed=bool(getattr(o, 'Suppressed', False)),
-                            canSuppress=hasattr(o, 'Suppressed'),
-                            failed=failed(o), selected=o.Name in selected)
-                       for o in items]
+        row, grouped = rows(items)
+
+        def tile(i: int) -> dict:
+            o = items[i]
+            return dict(name=o.Name, label=o.Label, kind=kind_of(o),
+                        op=operation_of(o), icon=_url(_icon_file(o)), feature=i,
+                        suppressed=bool(getattr(o, 'Suppressed', False)),
+                        canSuppress=hasattr(o, 'Suppressed'),
+                        failed=failed(o), selected=o.Name in selected)
+        self._row = row
+        tip = tip_index(items, body.Tip)
+        self._tip = row.index(tip) if tip in row else -1
+        self._items = []
+        for i in row:
+            entry = tile(i)
+            entry['sketches'] = [tile(j) for j in grouped.get(items[i].Name, [])]
+            entry['count'] = len(entry['sketches'])
+            self._items.append(entry)
         self._title = body.Label
         self.changed.emit()
 
@@ -266,7 +309,19 @@ class TimelineBridge(QtCore.QObject):
 
     @QtCore.Slot(int)
     def rollTo(self, slot: int) -> None:  # noqa: D102,N802
-        self.manager.later(lambda: self.manager.roll_to(slot))
+        """``slot`` counts the tiles of the row, not the features."""
+        row = self._row
+        target = row[slot - 1] + 1 if 0 < slot <= len(row) else 0
+        if slot > len(row):
+            target = len(features(self.manager.body)) if self.manager.body else 0
+        self.manager.later(lambda: self.manager.roll_to(target))
+
+    @QtCore.Slot(int)
+    def setAbove(self, height: int) -> None:  # noqa: D102,N802
+        """Room above the bar for an open group of sketches (px)."""
+        if self.manager.above != int(height):
+            self.manager.above = int(height)
+            self.manager.place()
 
     @QtCore.Slot(int)
     def step(self, direction: int) -> None:  # noqa: D102
@@ -357,6 +412,7 @@ class _Manager:
         self.hint_timer.setSingleShot(True)
         self.hint_timer.setInterval(HINT_DELAY_MS)
         self.hint_timer.timeout.connect(self._show_hint)
+        self.above = 0          # px over the bar: an open group of sketches
         self.timer = QtCore.QTimer()
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self._watch)
@@ -600,6 +656,7 @@ class _Manager:
         self.hint(-1)
         quick, self.quick, self.bridge, self.host = self.quick, None, None, None
         self.shown = None
+        self.above = 0
         if quick is not None:
             _retire(quick)
 
@@ -612,7 +669,8 @@ class _Manager:
             return
         from Utils import prefs
         host, scale = self.host, self.bridge.theme.get('s', 1.0)
-        height = int((self.bridge.tile + FRAME) * scale)
+        bar = int((self.bridge.tile + FRAME) * scale)
+        height = bar + self.above
         top = host.height() - height - MARGIN
         centre = host.width() // 2
         half = centre - MARGIN
@@ -621,7 +679,7 @@ class _Manager:
             panel = floating.occupied(host)
         except Exception:   # noqa: BLE001 - the panel is optional
             panel = None
-        if panel is not None and panel.bottom() > top:
+        if panel is not None and panel.bottom() > top + self.above:
             if panel.center().x() > centre:
                 half = min(half, panel.left() - MARGIN - centre)
             else:
@@ -629,7 +687,7 @@ class _Manager:
         wanted = self.width or prefs.get('TimelineWidth') \
             or int(DEFAULT_WIDTH * scale)
         width = min(max(wanted, MIN_WIDTH), 2 * half)
-        width = max(width, height)
+        width = max(width, bar)
         geometry = QtCore.QRect(centre - width // 2, top, width, height)
         if self.quick.geometry() != geometry:
             self.quick.setGeometry(geometry)

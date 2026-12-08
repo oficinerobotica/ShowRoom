@@ -5,6 +5,8 @@
 // dragged to roll the model back, the edges make the bar wider; it
 // slides in and out (timeline.visible, timeline.animMs); the pin
 // chooses between always there and hiding when the mouse leaves.
+// A feature that uses sketches carries a counter: a click on it opens them in a
+// box above the bar (the widget grows upwards while it is open, timeline.setAbove).
 import QtQuick
 
 Item {
@@ -38,12 +40,40 @@ Item {
     // double click by hand, so that it survives a redraw between the clicks
     property int lastTap: -1
     property double lastTapTime: 0
+    // the group of sketches open above the bar: the name of its feature
+    property string openName: ""
+    property int openRow: -1
+    property var openSketches: []
+    property int skTile: Math.round(tile * 0.85)
+    property int above: openRow >= 0 ? openSketches.length * (skTile + gap) + 2 * pad + Math.round(8 * s) : 0
+    onAboveChanged: timeline.setAbove(above)
+
+    function toggleGroup(row) {
+        var item = timeline.items[row]
+        openName = (item && openName !== item.name) ? item.name : ""
+        findOpen()
+    }
+    // the open group follows its feature through redraws; gone: closed
+    function findOpen() {
+        var items = timeline.items
+        for (var i = 0; i < items.length; ++i) {
+            if (openName !== "" && items[i].name === openName && items[i].count > 0) {
+                openRow = i
+                openSketches = items[i].sketches
+                return
+            }
+        }
+        openName = ""
+        openRow = -1
+        openSketches = []
+    }
 
     function hasSolid() {
         for (var i = 0; i < count; ++i)
             if (features.get(i).kind === "solid") return true
         return false
     }
+    // ``index`` is the feature's place in the Body (timeline.items[].feature)
     function tapped(index) {
         var now = Date.now()
         if (index === lastTap && now - lastTapTime < Qt.styleHints.mouseDoubleClickInterval) {
@@ -73,9 +103,13 @@ Item {
         var items = timeline.items
         while (features.count > items.length) features.remove(features.count - 1)
         for (var i = 0; i < items.length; ++i) {
-            if (i < features.count) features.set(i, items[i])
-            else features.append(items[i])
+            var flat = {}       // the sketches stay out of the ListModel
+            for (var key in items[i]) if (key !== "sketches") flat[key] = items[i][key]
+            if (i < features.count) features.set(i, flat)
+            else features.append(flat)
         }
+        if (timeline.title !== shownBody) openName = ""
+        findOpen()
         if (timeline.title !== shownBody || timeline.tip !== shownTip) {
             shownBody = timeline.title
             shownTip = timeline.tip
@@ -98,8 +132,8 @@ Item {
     }
     Rectangle {
         id: card
-        x: 2; y: 0
-        width: root.width - 4; height: root.height - 4
+        x: 2; y: root.above
+        width: root.width - 4; height: root.height - root.above - 4
         radius: Math.round(9 * s)
         color: Qt.rgba(Qt.color(th.window).r, Qt.color(th.window).g, Qt.color(th.window).b, 0.94)
         border.width: 1
@@ -184,11 +218,11 @@ Item {
                     onHoveredChanged: {
                         if (hovered) {
                             root.hovered = model.label + (model.op === "add" ? "  · adds" : model.op === "sub" ? "  · removes" : "") + (model.suppressed ? "  (suppressed)" : "") + (model.failed ? "  (failed)" : "")
-                            root.hintIndex = index
-                            timeline.hint(index)
+                            root.hintIndex = model.feature
+                            timeline.hint(model.feature)
                         } else {
                             if (root.hovered.indexOf(model.label) === 0) root.hovered = ""
-                            if (root.hintIndex === index) {
+                            if (root.hintIndex === model.feature) {
                                 root.hintIndex = -1
                                 timeline.hint(-1)
                             }
@@ -197,11 +231,44 @@ Item {
                 }
                 TapHandler {
                     acceptedButtons: Qt.LeftButton
-                    onTapped: root.tapped(index)
+                    onTapped: root.tapped(model.feature)
                 }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: { timeline.select(index); timeline.menu(index) }
+                    onTapped: { timeline.select(model.feature); timeline.menu(model.feature) }
+                }
+                // the sketches this feature uses: a click opens them above the bar
+                Rectangle {
+                    visible: model.count > 0
+                    property bool isOpen: root.openRow === index
+                    width: Math.max(Math.round(14 * s), countText.implicitWidth + Math.round(6 * s))
+                    height: Math.round(14 * s); radius: height / 2
+                    anchors.right: parent.right; anchors.rightMargin: 1
+                    anchors.top: parent.top; anchors.topMargin: 1
+                    z: 3
+                    color: isOpen ? th.accent : (badge.hovered ? th.card : Qt.color(th.window))
+                    border.width: 1; border.color: isOpen ? th.accent : th.muted
+                    Text {
+                        id: countText
+                        anchors.centerIn: parent
+                        text: model.count
+                        color: parent.isOpen ? th.accentText : th.text
+                        font.pixelSize: Math.round(9 * s); font.family: th.family; font.bold: true
+                    }
+                    HoverHandler {
+                        id: badge
+                        cursorShape: Qt.PointingHandCursor
+                        onHoveredChanged: {
+                            if (hovered) root.hovered = model.count === 1 ? "1 sketch: click to show it" : model.count + " sketches: click to show them"
+                            else if (root.hovered.indexOf("sketch") > 0) root.hovered = ""
+                        }
+                    }
+                    TapHandler {       // the tap is the counter's alone: the feature is not selected
+                        acceptedButtons: Qt.LeftButton
+                        gesturePolicy: TapHandler.WithinBounds
+                        grabPermissions: PointerHandler.CanTakeOverFromAnything
+                        onTapped: root.toggleGroup(index)
+                    }
                 }
             }
 
@@ -374,6 +441,85 @@ Item {
                         timeline.resizeTo(Math.round(startWidth + 2 * side * (mapToGlobal(mouse.x, 0).x - startX)))
                 }
                 onReleased: timeline.keepWidth()
+            }
+        }
+    }
+
+    // the open group: its sketches in a box above their feature
+    Rectangle {
+        id: group
+        visible: root.openRow >= 0
+        z: 20
+        property real tileX: card.x + list.x + root.openRow * root.pitch - list.contentX
+        width: root.skTile + 2 * root.pad
+        height: Math.max(0, root.above - Math.round(8 * s))
+        x: Math.max(card.x, Math.min(card.x + card.width - width, tileX + (root.tile - width) / 2))
+        y: 0
+        radius: Math.round(8 * s)
+        color: Qt.rgba(Qt.color(th.window).r, Qt.color(th.window).g, Qt.color(th.window).b, 0.96)
+        border.width: 1; border.color: th.line
+        // the stem down to the feature
+        Rectangle {
+            width: Math.max(2, Math.round(2 * s)); height: Math.round(8 * s) + 1
+            x: Math.max(0, Math.min(group.width - width, group.tileX + root.tile / 2 - group.x - width / 2))
+            y: group.height - 1
+            color: th.line
+        }
+        Column {
+            x: root.pad; y: root.pad
+            spacing: root.gap
+            Repeater {
+                model: root.openSketches
+                Item {
+                    width: root.skTile; height: root.skTile
+                    property bool rolledBack: root.openRow >= root.shownSlot
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Math.round(5 * s)
+                        color: modelData.selected ? Qt.rgba(Qt.color(th.accent).r, Qt.color(th.accent).g, Qt.color(th.accent).b, 0.25)
+                                                  : (skHover.hovered ? th.card : Qt.color(th.window))
+                        border.width: modelData.selected ? 2 : 1
+                        border.color: modelData.selected ? th.accent : (skHover.hovered ? th.muted : th.line)
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        width: Math.round(root.skTile * 0.6); height: width
+                        sourceSize.width: 64; sourceSize.height: 64
+                        source: modelData.icon
+                        opacity: parent.rolledBack ? 0.3 : 1.0
+                    }
+                    Rectangle {
+                        visible: modelData.failed
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 3
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width - 8; height: Math.max(2, Math.round(3 * s)); radius: height / 2
+                        color: th.bad
+                    }
+                    HoverHandler {
+                        id: skHover
+                        onHoveredChanged: {
+                            if (hovered) {
+                                root.hovered = modelData.label + (modelData.failed ? "  (failed)" : "")
+                                root.hintIndex = modelData.feature
+                                timeline.hint(modelData.feature)
+                            } else {
+                                if (root.hovered.indexOf(modelData.label) === 0) root.hovered = ""
+                                if (root.hintIndex === modelData.feature) {
+                                    root.hintIndex = -1
+                                    timeline.hint(-1)
+                                }
+                            }
+                        }
+                    }
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        onTapped: root.tapped(modelData.feature)
+                    }
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: { timeline.select(modelData.feature); timeline.menu(modelData.feature) }
+                    }
+                }
             }
         }
     }
