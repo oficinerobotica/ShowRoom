@@ -36,7 +36,7 @@ class ShowRoomWorkbench(Workbench):
 
     def Activated(self):
         import FreeCAD
-        for module in ("SceneFX.textures", "SceneFX.reflections", "dtpanels.overlay",
+        for module in ("SceneFX.textures", "SceneFX.reflections", "SceneFX.card_reflections", "dtpanels.overlay",
                        "SceneFX.autoscene"):
             try:
                 __import__(module, fromlist=["install"]).install()
@@ -112,7 +112,7 @@ def _startServices():
         bridge.quick_usable()
     except Exception:
         pass
-    for module, label in (("SceneFX.textures", "textures"), ("SceneFX.reflections", "reflections"),
+    for module, label in (("SceneFX.textures", "textures"), ("SceneFX.reflections", "reflections"), ("SceneFX.card_reflections", "material card reflections"),
                           ("dtpanels.overlay", "in-view light panel"),
                           ("SceneFX.autoscene", "automatic scene"),
                           ("dtpanels.floating", "floating properties panel"),
