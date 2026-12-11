@@ -101,6 +101,15 @@ class _Observer:
         name = doc.Name
         QtCore.QTimer.singleShot(0, lambda: _opened_document(name))
 
+    def slotActivateDocument(self, doc):
+        # FreeCAD 26.3 sends no finish-restore signal: an opened file is
+        # caught when it becomes active (it has a file name by then); wait
+        # a moment so its objects are all loaded
+        from PySide import QtCore
+        name = doc.Name
+        if getattr(doc, 'FileName', ''):
+            QtCore.QTimer.singleShot(1500, lambda: _opened_document(name))
+
 
 _observer = None
 

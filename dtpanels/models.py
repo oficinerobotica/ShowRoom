@@ -564,6 +564,12 @@ def bundled_textures():
     folder = user_texture_dir()
     if folder and os.path.isdir(folder) and os.path.normpath(folder) != os.path.normpath(TEXTURES_DIR):
         out += _images_in(folder)
+    # textures of the material libraries in the user's config folder (the same
+    # images FreeCAD's Appearance cards and the LuxCore renders use)
+    import glob
+    seen = {os.path.normcase(p) for p, _ in out}
+    for d in sorted(glob.glob(os.path.join(App.getUserAppDataDir(), 'Material', '*', 'Textures'))):
+        out += [(p, l) for p, l in _images_in(d) if os.path.normcase(p) not in seen]
     return out
 
 
